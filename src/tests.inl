@@ -551,6 +551,62 @@ int main()
 		Check(sampled&&fabsf(v.x*mass-30.f)<1e-4f,"choc : vitesse ponderee par masse",v.x);
 	}
 
+	// 37. projection globale : conservation P/L, y compris les termes orbitaux,
+	// sans effacer l'impulsion initiale de l'impact.
+	{
+		FakeBody f[3]; Body b[3];
+		InitBody(f[0],{0,0,0},2.f,3.f);InitBody(f[1],{1,2,0},4.f,5.f);InitBody(f[2],{-1,0,1},6.f,7.f);
+		SetRot(f[0],AxisAngle({1,2,3},0.7f)); At<float>(f[0].mem,hk::kInvInertia+4)=0.2f;
+		for(int i=0;i<3;++i) {b[i]={"body",f[i].mem,i-1};AddLinVel(f[i].mem,{3,2,-1});AddAngVel(f[i].mem,{0.1f,0.2f,0.3f});}
+		InternalMotion batch={}; bool touched[kMaxBodies]={};
+		Check(batch.Capture(b,3),"projection : capture corps dynamiques",1.f);
+		AddLinVel(f[0].mem,{1,0,0});AddLinVel(f[1].mem,{-0.5f,0,0});AddAngVel(f[2].mem,{0,0,1});
+		bool ok=batch.Project(b,nullptr,100.f,100.f,touched);
+		V3 p={},l={};
+		for(int i=0;i<3;++i)
+		{
+			const auto& e=batch.before[i];
+			V3 dp=(Load3(f[i].mem,hk::kLinVelocity)-e.v)*e.mass;
+			p=p+dp;l=l+batch.Spin(e,Load3(f[i].mem,hk::kAngVelocity)-e.w)+Cross(e.pos-batch.origin,dp);
+		}
+		Check(ok&&Len(p)<1e-4f,"projection : quantite de mouvement initiale conservee",Len(p));
+		Check(Len(l)<1e-4f,"projection : moment angulaire total conserve",Len(l));
+		Check(Len(Load3(f[0].mem,hk::kLinVelocity)-batch.before[0].v)>0.01f,"projection : mouvement relatif conserve",Len(Load3(f[0].mem,hk::kLinVelocity)-batch.before[0].v));
+	}
+	// 38. correction par appui et plafond commun, y compris un corps anime.
+	{
+		Dummy d; InternalMotion batch={}; bool touched[kMaxBodies]={},support[kMaxBodies]={};
+		support[2]=support[4]=true;
+		Check(batch.Capture(d.b,6),"projection appui : capture",1.f);
+		AddAngVel(d.body[0].mem,{0,8,0});AddLinVel(d.body[1].mem,{3,0,0});
+		bool ok=batch.Project(d.b,support,0.5f,0.5f,touched);
+		V3 p={},l={};float peakV=0.f,peakW=0.f;
+		for(int i=0;i<6;++i)
+		{
+			const auto& e=batch.before[i]; V3 dv=Load3(d.body[i].mem,hk::kLinVelocity)-e.v,dw=Load3(d.body[i].mem,hk::kAngVelocity)-e.w;
+			V3 dp=dv*e.mass; p=p+dp;l=l+batch.Spin(e,dw)+Cross(e.pos-batch.origin,dp);
+			peakV=fmaxf(peakV,Len(dv));peakW=fmaxf(peakW,Len(dw));
+		}
+		Check(ok&&Len(p)<1e-4f&&Len(l)<1e-3f,"projection appui : conservation sous plafond",Len(l));
+		Check(peakV<=0.50001f&&peakW<=0.50001f,"projection appui : limites communes",fmaxf(peakV,peakW));
+		Check(Len(Load3(d.body[3].mem,hk::kAngVelocity))==0.f&&Len(Load3(d.body[3].mem,hk::kLinVelocity))==0.f,"projection appui : autre jambe inchangee",0.f);
+		At<UInt8>(d.body[5].mem,hk::kMotionType)=hk::kKeyframed;
+		Check(!batch.Capture(d.b,6),"projection : refuse systeme avec animation",0.f);
+	}
+	// 39. partage de force continu et independant du framerate.
+	{
+		float a=BlendBehavior(0.f,1.f,0.02f,10.f),b=BlendBehavior(BlendBehavior(0.f,1.f,0.01f,10.f),1.f,0.01f,10.f);
+		Check(a>0.f&&a<1.f&&fabsf(a-b)<1e-6f,"transition : lissage independant du pas",a);
+		Check(BlendBehavior(a,0.f,0.02f,10.f)<a,"transition : relachement progressif",a);
+	}
+
+	// 40. l'appui retenu pour la correction est l'appui lu avant les impulsions.
+	{
+		Dummy d; bool touched[kMaxBodies]={}; const char* why="";
+		bool ok=BalanceHumanoid(d.m,d.b,6,1,0,0.f,dt,1.f,1000,touched,why);
+		Check(ok&&d.m.balanceGrounded[0]&&d.m.balanceGrounded[1],"appui : instantane avant les impulsions",1.f);
+	}
+
 	// Pour information (pas un test) : ce qu'il fait selon la force de la poussee, sur 5 secondes
 	printf("\nPoussee (x h0/T0)  ->  resultat sur 5 s\n");
 	for (float push : {0.1f, 0.2f, 0.4f, 0.6f, 0.9f, 1.3f, 1.8f})

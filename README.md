@@ -2,7 +2,15 @@
 
 Plugin xNVSE pour Fallout New Vegas : les PNJ **vivants** réagissent physiquement aux coups. Le mod est autonome : il remplace le mod Ragdolls (ne pas les activer ensemble). Conception : [docs/00-conception.md](docs/00-conception.md).
 
-État : version 0.21.0-alpha, **pas encore testée en jeu** (les calculs d'équilibre sont vérifiés hors du jeu par `test.cmd`). Les PNJ vivants restent ceux du jeu de base : tout se joue à leur mort, façon Euphoria, exagérée. Presque chaque mort (tir à la tête compris) commence par une **agonie debout** : ses jambes le portent en poussant sur le sol, il se retient, fait des pas pour se rattraper quand la balle ou son élan le déséquilibrent (point de capture), mouline des bras, regarde son tireur, porte la main à sa blessure, encaisse les balles suivantes (jambe touchée qui flanche, bras qui pend, dos qui plie). Il tombe quand il perd vraiment l'équilibre ou que ses forces sont parties, se protège en tombant, puis se tord au sol. Explosions, feu et courant ont leurs propres morts ; les créatures ont un modèle plus simple.
+État : version 0.22.0-alpha, **pas encore testée en jeu** (les calculs d'équilibre sont vérifiés hors du jeu par `test.cmd`). Les PNJ vivants restent ceux du jeu de base : tout se joue à leur mort, façon Euphoria, exagérée. Presque chaque mort (tir à la tête compris) commence par une **agonie debout** : ses jambes le portent en poussant sur le sol, il se retient, fait des pas pour se rattraper quand la balle ou son élan le déséquilibrent (point de capture), mouline des bras, regarde son tireur, porte la main à sa blessure, encaisse les balles suivantes (jambe touchée qui flanche, bras qui pend, dos qui plie). Il tombe quand il perd vraiment l'équilibre ou que ses forces sont parties, se protège en tombant, puis se tord au sol. Explosions, feu et courant ont leurs propres morts ; les créatures ont un modèle plus simple.
+
+## Nouveautés 0.22.0-alpha
+
+- Projection des variations de vitesse des muscles sur un système conservant la quantité de mouvement et le moment angulaire total (rotation des os ET déplacement des centres). L'élan initial du coup et les forces appliquées avant le passage du contrôleur restent intacts.
+- Si le personnage est debout, la correction se répartit vers les jambes d'appui estimées ; sinon elle se répartit sur tout le corps. Plafond commun des variations de vitesse linéaire et angulaire, plutôt que des plafonds indépendants qui brisent la conservation. Le système est réservé aux humanoïdes entièrement dynamiques et ignoré lorsque la saisie expérimentale peut exercer une force externe.
+- Moulinets de projection avec couples articulaires calculés à partir des tenseurs d'inertie, plutôt qu'une approximation scalaire. Partage de force progressif entre pose, réflexes de chute et mouvements au sol.
+
+Actif avec bAdaptiveDeaths=1, sans nouveau réglage. Les propriétés de conservation sont testées à positions fixes sur des corps simulés ; il ne s'agit pas d'une preuve de stabilité du solveur Havok. Les appuis par défaut restent estimés, et cette projection peut nécessiter un ajustement de force en jeu. Aucun hook binaire ajouté.
 
 ## Nouveautés 0.21.0-alpha
 

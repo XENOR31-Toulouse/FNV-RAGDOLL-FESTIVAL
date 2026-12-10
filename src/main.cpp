@@ -19,8 +19,8 @@
 
 namespace
 {
-	constexpr UInt32 kPluginVersion = 21;            // pour xNVSE : entier qui augmente a chaque version publiee
-	constexpr const char* kVersionName = "0.21.0-alpha"; // pour les joueurs : version du paquet
+	constexpr UInt32 kPluginVersion = 22;            // pour xNVSE : entier qui augmente a chaque version publiee
+	constexpr const char* kVersionName = "0.22.0-alpha"; // pour les joueurs : version du paquet
 	constexpr const char* kPluginName = "NVReactiveRagdoll";
 
 	PluginHandle g_handle = 0xFFFFFFFF;
@@ -1060,6 +1060,9 @@ namespace
 		float armSegments[2][2],legSegments[2][2];
 		V3 guardOffset[2];
 		bool guardInitialized[2];
+		float protectionBlend;
+		float floorBlend;
+		bool balanceGrounded[2]; // contacts estimes avant nos impulsions
 	};
 	constexpr int kMaxMuscles = 24;
 	SInt32 KnockedState(void* actorRef); // plus bas
@@ -1845,6 +1848,7 @@ namespace
 	bool BalanceHumanoid(MuscleTask& m, const Body* b, int n, int chest, int pelvis, float age, float dt, float vital,
 		DWORD now, bool* touched, const char*& why)
 	{
+		m.balanceGrounded[0]=m.balanceGrounded[1]=false;
 		static const char* kFoot[2] = {"Bip01 L Foot", "Bip01 R Foot"};
 		static const char* kCalf[2] = {"Bip01 L Calf", "Bip01 R Calf"};
 		int foot[2], calf[2];
@@ -1895,6 +1899,7 @@ namespace
 			grounded[s] = s != m.stepFoot && pel.z - fp[s].z > 0.3f * h0 && fabsf(vz) < 0.8f * h0 / T0;
 			if (grounded[s] && g_cfg.terrainAware)
 				grounded[s] = FootHasFloor(b, n, b[foot[s]].rb, h0);
+			m.balanceGrounded[s]=grounded[s];
 			if (!grounded[s]) continue;
 			++ng;
 			base += fp[s].z;
@@ -2415,6 +2420,140 @@ namespace
 		return Finite(velocity);
 	}
 
+	// Projection des seules variations de vitesse produites par le controleur.
+	// P = somme m*v ; L = somme I*w + r x m*v. Ne jamais annuler l'elan preexistant
+	// d'un coup, la gravite ou les impulsions du solveur de contacts.
+	V3 WorldInertia(UInt8* rb,V3 w)
+	{
+		V3 local=ToLocal(rb,w),inv=Load3(rb,hk::kInvInertia);
+		return ToWorld(rb,{local.x/inv.x,local.y/inv.y,local.z/inv.z});
+	}
+	bool SolveTensor(const V3* columns,V3 rhs,V3& result)
+	{
+		float scale=fmaxf(Len(columns[0]),fmaxf(Len(columns[1]),Len(columns[2])));
+		if(!(scale>0.f)||!std::isfinite(scale)||!Finite(rhs)) return false;
+		V3 a=columns[0]*(1.f/scale),b=columns[1]*(1.f/scale),c=columns[2]*(1.f/scale);
+		float det=Dot(a,Cross(b,c));
+		if(!std::isfinite(det)||det<1e-7f) return false;
+		result=V3{Dot(rhs,Cross(b,c)),Dot(rhs,Cross(c,a)),Dot(rhs,Cross(a,b))}*(1.f/(det*scale));
+		return Finite(result);
+	}
+	struct InternalMotion
+	{
+		struct Entry
+		{
+			float mass;
+			V3 pos,v,w;
+			V3 inertia[3];
+		};
+		Entry before[kMaxBodies];
+		int count;
+		V3 origin;
+		bool valid;
+		bool Capture(const Body* b,int n)
+		{
+			valid=false; count=0; origin={};
+			if(n<2||n>kMaxBodies) return false;
+			float total=0.f;
+			const V3 axes[3]={{1,0,0},{0,1,0},{0,0,1}};
+			for(int k=0;k<n;++k)
+			{
+				if(!Dyn(b,k)) return false; // les animations peuvent fournir un effort externe
+				UInt8* rb=b[k].rb;
+				V3 inv=Load3(rb,hk::kInvInertia);
+				Entry& e=before[k];
+				e.mass=MassOf(rb);e.pos=BodyCenter(rb);
+				e.v=Load3(rb,hk::kLinVelocity);e.w=Load3(rb,hk::kAngVelocity);
+				if(!(e.mass>0.f&&inv.x>0.f&&inv.y>0.f&&inv.z>0.f)||!Finite(inv)||
+					!Finite(e.pos)||!Finite(e.v)||!Finite(e.w)) return false;
+				for(int j=0;j<3;++j) {e.inertia[j]=WorldInertia(rb,axes[j]);if(!Finite(e.inertia[j])) return false;}
+				total+=e.mass;origin=origin+e.pos*e.mass;
+			}
+			if(!(total>0.f)||!std::isfinite(total)||!Finite(origin)) return false;
+			origin=origin*(1.f/total);count=n;valid=true;
+			return true;
+		}
+		V3 Spin(const Entry& e,V3 w) const
+		{
+			return e.inertia[0]*w.x+e.inertia[1]*w.y+e.inertia[2]*w.z;
+		}
+		bool Project(const Body* b,const bool* support,float maxDv,float maxDw,bool* touched)
+		{
+			if(!valid||!(maxDv>0.f&&maxDw>0.f)||!std::isfinite(maxDv+maxDw)) return false;
+			V3 dv[kMaxBodies],dw[kMaxBodies],p={},l={},center={};
+			float mass=0.f;
+			bool useSupport=false;
+			if(support) for(int k=0;k<count;++k) if(support[k]) useSupport=true;
+			for(int k=0;k<count;++k)
+			{
+				const Entry& e=before[k];
+				dv[k]=Load3(b[k].rb,hk::kLinVelocity)-e.v;
+				dw[k]=Load3(b[k].rb,hk::kAngVelocity)-e.w;
+				if(!Finite(dv[k])||!Finite(dw[k])) return Restore(b);
+				p=p+dv[k]*e.mass;
+				l=l+Spin(e,dw[k])+Cross(e.pos-origin,dv[k]*e.mass);
+				if(!useSupport||support[k]) {mass+=e.mass;center=center+e.pos*e.mass;}
+			}
+			if(!Finite(p)||!Finite(l)||!(mass>0.f)||!std::isfinite(mass)||!Finite(center)) return Restore(b);
+			center=center*(1.f/mass);
+			V3 shift=p*(1.f/mass),angular=l-Cross(center-origin,p),tensor[3]={};
+			const V3 axes[3]={{1,0,0},{0,1,0},{0,0,1}};
+			for(int k=0;k<count;++k) if(!useSupport||support[k])
+			{
+				const Entry& e=before[k];V3 r=e.pos-center;
+				for(int j=0;j<3;++j)
+					tensor[j]=tensor[j]+e.inertia[j]+Cross(r,Cross(axes[j],r))*e.mass;
+			}
+			// I_orbital*w = r x (w x r).
+			V3 omega={};
+			if(Len(angular)>1e-7f&&!SolveTensor(tensor,angular,omega)) return Restore(b);
+			float scale=1.f;
+			for(int k=0;k<count;++k)
+			{
+				const Entry& e=before[k];
+				if(!useSupport||support[k])
+				{
+					dv[k]=dv[k]-shift-Cross(omega,e.pos-center);
+					dw[k]=dw[k]-omega;
+				}
+				float v=Len(dv[k]),w=Len(dw[k]);
+				if(!std::isfinite(v)||!std::isfinite(w)) return Restore(b);
+				if(v>maxDv) scale=fminf(scale,maxDv/v);
+				if(w>maxDw) scale=fminf(scale,maxDw/w);
+			}
+			// Un plafond commun conserve P et L, contrairement au plafonnement os par os.
+			for(int k=0;k<count;++k)
+			{
+				const Entry& e=before[k];
+				V3 v=e.v+dv[k]*scale,w=e.w+dw[k]*scale;
+				if(!Finite(v)||!Finite(w)) return Restore(b);
+			}
+			for(int k=0;k<count;++k)
+			{
+				const Entry& e=before[k];
+				V3 v=e.v+dv[k]*scale,w=e.w+dw[k]*scale;
+				float* lv=&At<float>(b[k].rb,hk::kLinVelocity),*av=&At<float>(b[k].rb,hk::kAngVelocity);
+				if(Len(v-Load3(b[k].rb,hk::kLinVelocity))>1e-6f||Len(w-Load3(b[k].rb,hk::kAngVelocity))>1e-6f) touched[k]=true;
+				lv[0]=v.x;lv[1]=v.y;lv[2]=v.z;av[0]=w.x;av[1]=w.y;av[2]=w.z;
+			}
+			return true;
+		}
+		bool Restore(const Body* b)
+		{
+			for(int k=0;k<count;++k)
+			{
+				const Entry& e=before[k];float* lv=&At<float>(b[k].rb,hk::kLinVelocity),*av=&At<float>(b[k].rb,hk::kAngVelocity);
+				lv[0]=e.v.x;lv[1]=e.v.y;lv[2]=e.v.z;av[0]=e.w.x;av[1]=e.w.y;av[2]=e.w.z;
+			}
+			return false;
+		}
+	};
+	// Lissage du partage de force : la pose memorisee cede aux reflexes de chute.
+	float BlendBehavior(float value,float target,float dt,float rate)
+	{
+		return Unit(value+(Unit(target)-value)*(1.f-expf(-fmaxf(0.f,rate*dt))));
+	}
+
 	bool UpdateMuscle(MuscleTask& m, DWORD now)
 	{
 		if (!g_cfg.muscles || forms::LookupByID(m.refID) != m.ref) return false;
@@ -2571,6 +2710,10 @@ namespace
 		strength=Unit(strength);
 		if(airborneAfterFloor) return true;
 		bool touched[kMaxBodies] = {};
+		InternalMotion internal={};
+		// Les saisies externes et les corps encore animes ne sont pas un systeme ferme.
+		bool conservative=m.dying&&g_cfg.adaptiveDeaths&&humanoid&&!(g_cfg.terrainAware&&g_cfg.braceEnvironment&&g_cfg.gripEnvironment);
+		if(conservative) internal.Capture(b,n);
 		int elem = m.death.element;
 		// projete par une explosion : tant qu'il vole vite, bras en moulinet et jambes qui pedalent
 		bool flying = m.death.explosion && age < g_cfg.flyTime
@@ -2634,7 +2777,6 @@ namespace
 				for (int l = 0; l < nl; ++l) spin[l] = (l & 1) ? -1.f : 1.f;
 			}
 			UInt8* c = b[chest].rb;
-			float ic = InvInertia(c);
 			for (int l = 0; l < nl; ++l)
 			{
 				int k = limb[l];
@@ -2642,10 +2784,7 @@ namespace
 				V3 want = axis * (g_cfg.windmillSpeed * spin[l]);
 				V3 rel = Load3(b[k].rb, hk::kAngVelocity) - Load3(c, hk::kAngVelocity);
 				V3 dw = (want - rel) * ((1.f - powf(0.8f, dt * 60.f)) * strength);
-				float ik = InvInertia(b[k].rb);
-				if (ik <= 0.f) continue;
-				AddAngVel(b[k].rb, dw);
-				AddAngVel(c, dw * (-ic / ik));
+				if(!ApplyRelativeAngularChange(b[k].rb,c,dw)) continue;
 				touched[k] = touched[chest] = true;
 			}
 		}
@@ -2715,6 +2854,14 @@ namespace
 			}
 		}
 
+		bool adaptiveCoordination=m.dying&&g_cfg.adaptiveDeaths&&humanoid&&elem==kElem_None&&!m.death.explosion;
+		if(adaptiveCoordination)
+		{
+			m.protectionBlend=BlendBehavior(m.protectionBlend,!upright&&!writhing?1.f:0.f,dt,10.f);
+			m.floorBlend=BlendBehavior(m.floorBlend,writhing?1.f:0.f,dt,8.f);
+		}
+		else m.protectionBlend=m.floorBlend=0.f;
+
 		// 7. au sol (writhe) : toutes les fWritheTimer s, les mains changent d'endroit pres du ventre, les jambes se
 		//    replient ; une creature agite doucement le bout de ses membres
 		if (writhing && now >= m.nextFlail)
@@ -2750,7 +2897,7 @@ namespace
 					if(Len(offset)<=radius) continue; // ne pas etendre une jambe deja repliee
 					target=pel+Norm(offset)*radius;
 				}
-				PullHand(b, k, pelvis, target, strength * g_cfg.writhePull, dt);
+				PullHand(b,k,pelvis,target,strength*g_cfg.writhePull*(adaptiveCoordination?m.floorBlend:1.f),dt);
 				touched[k] = touched[pelvis] = true;
 			}
 		}
@@ -2797,6 +2944,7 @@ namespace
 				if (leg && upright) mul *= vital;                              // les jambes lachent en premier
 				if (leg && side >= 0) mul *= m.legPower[side];                 // jambe touchee
 				if (arm && side >= 0) mul *= m.armPower[side];                 // bras touche : il pend
+				if(adaptiveCoordination) mul*=arm?1.f-0.8f*m.protectionBlend:leg?1.f-0.45f*m.protectionBlend:1.f;
 				if (leg && upright && m.stepFoot >= 0 && side == m.stepFoot)
 					mul *= g_cfg.stepLegRelax;                                 // la jambe qui fait le pas se laisse porter
 				if (flinch && !leg && !arm && !headPart) mul *= 0.15f;         // une balle dans le tronc : le dos se plie
@@ -2893,7 +3041,7 @@ namespace
 			{
 				// au sol : la main erre pres du ventre et de la poitrine
 				target = chestPos + m.flail[s] * (m.reach * 0.35f) + V3{0, 0, -m.reach * 0.2f};
-				pull *= g_cfg.writhePull;
+				pull *= g_cfg.writhePull*(adaptiveCoordination?m.floorBlend:1.f);
 			}
 			else if (upright)
 			{
@@ -2932,7 +3080,7 @@ namespace
 				target=sh+m.guardOffset[s];
 				int elbow=FindBody(b,n,s?"Bip01 R Forearm":"Bip01 L Forearm");
 				V3 pole=frame.right*(s?0.7f:-0.7f)-frame.anterior*0.25f+V3{0,0,-0.5f};
-				GuideBend(b,shoulder,elbow,hand,pole,m.armSegments[s],strength*m.armPower[s]*mix,dt,touched);
+				GuideBend(b,shoulder,elbow,hand,pole,m.armSegments[s],strength*m.armPower[s]*mix*m.protectionBlend,dt,touched);
 			}
 			if (g_cfg.terrainAware && g_cfg.braceEnvironment && !writhing && elem == kElem_None
 				&& !(wound >= 0 && s == m.death.grabHand) && (!upright || m.imbalance > 0.3f))
@@ -2961,6 +3109,26 @@ namespace
 			touched[hand] = touched[chest] = true;
 		}
 
+		if(internal.valid)
+		{
+			bool support[kMaxBodies]={};
+			if(upright&&legs)
+			{
+				const char* feet[2]={"Bip01 L Foot","Bip01 R Foot"};
+				const char* calves[2]={"Bip01 L Calf","Bip01 R Calf"};
+				// Reutiliser l'appui AVANT nos impulsions : un pied pousse vers le sol
+				// ne doit pas etre reclassifie comme en vol par notre propre controleur.
+				for(int s=0;s<2;++s)
+				{
+					if(!m.balanceGrounded[s]||s==m.stepFoot) continue;
+					int foot=FindBody(b,n,feet[s]),calf=FindBody(b,n,calves[s]);
+					if(Dyn(b,foot)&&Dyn(b,calf)) support[foot]=support[calf]=true;
+				}
+			}
+			float g=Len(GravityOf(b[chest].rb));
+			float h=fmaxf(0.01f,m.bodyScale);
+			internal.Project(b,support,fmaxf(10.f*g*dt,0.65f*sqrtf(h*g)*dt*60.f),6.f*dt*60.f,touched);
+		}
 		for (int k = 0; k < n; ++k)
 			if (touched[k]) Wake(b[k].rb);
 		// Comparer au prochain pas la vitesse apres nos propres impulsions, pas avant.
