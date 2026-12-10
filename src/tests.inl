@@ -717,6 +717,49 @@ int main()
 		Check(Len(va-vb)<=a+1e-5f&&Len(va*2.f+vb*6.f)<1e-5f,"morphologie : traction bornee et conservative",Len(va-vb));
 	}
 
+	// 50. morphologie : les doigts d'une meme patte et les griffes de bras ne multiplient pas les appuis.
+	{
+		Body creature[10]={{"Body",nullptr,-1},{"Leg L",nullptr,0},{"Paw L",nullptr,1},{"Toe 1",nullptr,2},{"Toe 2",nullptr,2},
+			{"Leg R",nullptr,0},{"Paw R",nullptr,5},{"Arm R",nullptr,0},{"Claw",nullptr,7},{"Wing",nullptr,0}};
+		int feet[16]={};
+		int n=SupportLimbs(creature,10,0,feet,16);
+		Check(n==2&&feet[0]==2&&feet[1]==6,"creature : une patte par branche, pas de griffe de bras",float(n));
+	}
+	// 51. estimation cinematique : stabilite, chute libre et patte levee.
+	{
+		FootObservation o={};bool ok=false;
+		for(int i=0;i<6;++i) ok=o.Observe(0.f,0.f,5.f,5.f,9.8f,dt);
+		Check(ok,"creature : appui estime apres stabilisation",o.quiet);
+		Check(!o.Observe(0.f,2.f,5.f,5.f,9.8f,dt),"creature : patte levee refusee",o.quiet);
+		o=FootObservation{};
+		for(int i=0;i<6;++i) ok=o.Observe(-9.8f*i*dt,0.f,5.f,5.f,9.8f,dt);
+		Check(!ok&&o.quiet==0.f,"creature : chute libre non prise pour un appui",o.quiet);
+	}
+	// 52. quadrupede simple : les efforts ont une reaction opposee et aucun appui ne pousse en vol.
+	{
+		FakeBody f[5]; Body bodies[5];
+		InitBody(f[0],{0,0,5},20.f,12.f);bodies[0]={"Body",f[0].mem,-1};
+		for(int k=1;k<5;++k)
+		{
+			InitBody(f[k],{(k&1)?-2.f:2.f,k<3?-2.f:2.f,0.f},3.f,2.f);
+			bodies[k]={"Paw",f[k].mem,0};
+		}
+		MuscleTask m={};m.hasPose=true;m.poseCount=5;m.poseSignature=BodySignature(bodies,5);
+		Check(CaptureCreatureProfile(m,bodies,5)&&m.creatureFeetCount==4,"creature : profil quadrupede",float(m.creatureFeetCount));
+		bool touched[kMaxBodies]={},selected[kMaxBodies]={};bool ok=false;
+		for(int j=0;j<5;++j) ok=CreatureContactSupport(m,bodies,5,0,1.f,dt,touched,false,selected);
+		V3 p={};for(int k=0;k<5;++k)p=p+Load3(f[k].mem,hk::kLinVelocity)*MassOf(f[k].mem);
+		Check(ok&&selected[1]&&selected[4]&&Load3(f[0].mem,hk::kLinVelocity).z>0.f,"creature : soutien sur les pattes",Load3(f[0].mem,hk::kLinVelocity).z);
+		Check(Len(p)<1e-4f,"creature : impulsion lineaire opposee",Len(p));
+		for(int k=0;k<5;++k)
+		{
+			float* v=&At<float>(f[k].mem,hk::kLinVelocity);v[0]=v[1]=0.f;v[2]=-10.f;
+		}
+		m.creatureProbeTime=0.2f;
+		Check(!CreatureContactSupport(m,bodies,5,0,1.f,dt,touched,false),"creature : abandon en vol",0.f);
+		Check(fabsf(Load3(f[0].mem,hk::kLinVelocity).z+10.f)<1e-5f,"creature : aucune annulation de la gravite",Load3(f[0].mem,hk::kLinVelocity).z);
+	}
+
 	// Pour information (pas un test) : ce qu'il fait selon la force de la poussee, sur 5 secondes
 	printf("\nPoussee (x h0/T0)  ->  resultat sur 5 s\n");
 	for (float push : {0.1f, 0.2f, 0.4f, 0.6f, 0.9f, 1.3f, 1.8f})
