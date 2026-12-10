@@ -2,7 +2,15 @@
 
 Plugin xNVSE pour Fallout New Vegas : les PNJ **vivants** réagissent physiquement aux coups. Le mod est autonome : il remplace le mod Ragdolls (ne pas les activer ensemble). Conception : [docs/00-conception.md](docs/00-conception.md).
 
-État : version 0.23.0-alpha, **pas encore testée en jeu** (les calculs d'équilibre sont vérifiés hors du jeu par `test.cmd`). Les PNJ vivants restent ceux du jeu de base : tout se joue à leur mort, façon Euphoria, exagérée. Presque chaque mort (tir à la tête compris) commence par une **agonie debout** : ses jambes le portent en poussant sur le sol, il se retient, fait des pas pour se rattraper quand la balle ou son élan le déséquilibrent (point de capture), mouline des bras, regarde son tireur, porte la main à sa blessure, encaisse les balles suivantes (jambe touchée qui flanche, bras qui pend, dos qui plie). Il tombe quand il perd vraiment l'équilibre ou que ses forces sont parties, se protège en tombant, puis se tord au sol. Explosions, feu et courant ont leurs propres morts ; les créatures ont un modèle plus simple.
+État : version 0.24.0-alpha, **pas encore testée en jeu** (les calculs d'équilibre sont vérifiés hors du jeu par `test.cmd`). Les PNJ vivants restent ceux du jeu de base : tout se joue à leur mort, façon Euphoria, exagérée. Presque chaque mort (tir à la tête compris) commence par une **agonie debout** : ses jambes le portent en poussant sur le sol, il se retient, fait des pas pour se rattraper quand la balle ou son élan le déséquilibrent (point de capture), mouline des bras, regarde son tireur, porte la main à sa blessure, encaisse les balles suivantes (jambe touchée qui flanche, bras qui pend, dos qui plie). Il tombe quand il perd vraiment l'équilibre ou que ses forces sont parties, se protège en tombant, puis se tord au sol. Explosions, feu et courant ont leurs propres morts ; les créatures ont un modèle plus simple.
+
+## Nouveautés 0.24.0-alpha
+
+- Posture initiale : mesure des deux jambes, orientation du tronc et vitesse verticale pour éviter de forcer le maintien debout sur un personnage bas, couché ou projeté verticalement. Le repère anatomique est conservé même pour une pose non debout.
+- Impacts successifs : la sévérité module l'affaiblissement et le temps de maintien restant. Les membres peuvent perdre de la force aussi pendant la chute ou au sol, sans relancer la durée.
+- Un ancien candidat de mort issu d'un impact non confirmé (plus de 200 ms) est remplacé par une réaction sans impulsion inventée ; un impact confirmé est conservé pendant l'attente de la physique. Cette fenêtre est une heuristique de corrélation des événements, pas une preuve de cause.
+
+Actif avec bAdaptiveDeaths=1, sans nouvel offset. Les tests de posture et d'ordre d'événements restent à valider dans le jeu.
 
 ## Nouveautés 0.23.0-alpha
 

@@ -19,8 +19,8 @@
 
 namespace
 {
-	constexpr UInt32 kPluginVersion = 23;            // pour xNVSE : entier qui augmente a chaque version publiee
-	constexpr const char* kVersionName = "0.23.0-alpha"; // pour les joueurs : version du paquet
+	constexpr UInt32 kPluginVersion = 24;            // pour xNVSE : entier qui augmente a chaque version publiee
+	constexpr const char* kVersionName = "0.24.0-alpha"; // pour les joueurs : version du paquet
 	constexpr const char* kPluginName = "NVReactiveRagdoll";
 
 	PluginHandle g_handle = 0xFFFFFFFF;
@@ -1188,6 +1188,20 @@ namespace
 		if(m.legRest[0]>0.f&&m.legRest[1]>0.f) m.bodyScale=0.5f*(m.legRest[0]+m.legRest[1]);
 	}
 
+	// Un pied etendu suffit pendant la course ; un bassin bas sur les deux jambes
+	// ou un tronc incline ne doit pas recevoir un controleur de marche.
+	bool StandingGeometry(float leftHeight,float rightHeight,float leftLength,float rightLength,float spineZ)
+	{
+		if(!(leftLength>0.f&&rightLength>0.f)||!std::isfinite(leftHeight+rightHeight+leftLength+rightLength+spineZ)) return false;
+		float a=leftHeight/leftLength,b=rightHeight/rightLength;
+		return spineZ>=0.76f&&fmaxf(a,b)>=0.75f&&fminf(a,b)>=0.10f&&fmaxf(a,b)<=1.25f;
+	}
+	bool AirborneAtImpact(float verticalSpeed,float bodyHeight,float gravity)
+	{
+		return std::isfinite(verticalSpeed)&&bodyHeight>0.f&&gravity>0.f&&
+			fabsf(verticalSpeed)>0.65f*sqrtf(bodyHeight*gravity);
+	}
+
 	// Photographie la pose du corps (celle que l'animation lui donnait au moment ou le ragdoll de mort demarre),
 	// et pour un humain debout les mesures de son equilibre. Renvoie false s'il n'est pas debout (assis, couche,
 	// deja a terre) : pas d'agonie debout.
@@ -1209,18 +1223,32 @@ namespace
 		V3 pl = BodyCenter(b[pelvis].rb), a = BodyCenter(b[fl].rb), c = BodyCenter(b[fr].rb), kn = BodyCenter(b[cl].rb);
 		float low = a.z < c.z ? a.z : c.z;
 		float h = pl.z - low;
-		float leg = Len(pl - kn) + Len(kn - a); // longueur de jambe approchee (bassin -> mollet -> pied)
-		V3 spine = Norm(BodyCenter(b[chest].rb) - pl);
-		// debout : bassin a hauteur de jambe au-dessus des pieds, dos a moins de 40 degres de la verticale
-		if (leg <= 0.f || h < 0.75f * leg || spine.z < 0.76f) return false;
-		m.h0 = h;
-		m.groundZ = low;
-		V3 d = a - c;
-		d.z = 0.f;
-		m.stanceWidth = Len(d);
-		float heading = At<float>(m.ref, refr::kRot + 8);
-		if (head >= 0) m.headFwd = ToLocal(b[head].rb, V3{sinf(heading), cosf(heading), 0.f});
-		m.chestForwardLocal = ToLocal(b[chest].rb,V3{sinf(heading),cosf(heading),0.f});
+		float leg = Len(pl - kn) + Len(kn - a);
+		V3 spine=Norm(BodyCenter(b[chest].rb)-pl);
+		float heading=m.ref?At<float>(m.ref,refr::kRot+8):0.f;
+		V3 forward=std::isfinite(heading)?V3{sinf(heading),cosf(heading),0.f}:V3{0,1,0};
+		// Garder un repere anatomique meme si le personnage est deja couche.
+		if(g_cfg.adaptiveDeaths)
+		{
+			int ls=FindBody(b,n,"Bip01 L UpperArm"),rs=FindBody(b,n,"Bip01 R UpperArm");
+			if(ls>=0&&rs>=0)
+			{
+				V3 anterior=Norm(Cross(spine,Norm(BodyCenter(b[rs].rb)-BodyCenter(b[ls].rb))));
+				if(Len(anterior)>0.5f)
+				{
+					if(spine.z>0.76f&&Dot(anterior,forward)<0.f) anterior=anterior*-1.f;
+					forward=anterior;
+				}
+			}
+		}
+		if(head>=0) m.headFwd=ToLocal(b[head].rb,forward);
+		m.chestForwardLocal=ToLocal(b[chest].rb,forward);
+		bool standing=g_cfg.adaptiveDeaths?StandingGeometry(pl.z-a.z,pl.z-c.z,m.legRest[0],m.legRest[1],spine.z):
+			leg>0.f&&h>=0.75f*leg&&spine.z>=0.76f;
+		if(!standing) return false;
+		m.h0=h;m.groundZ=low;
+		V3 d=a-c;d.z=0.f;
+		m.stanceWidth=Len(d);
 		m.standingPose=true;
 		return true;
 	}
@@ -1372,39 +1400,56 @@ namespace
 	// - une balle dans le tronc lui plie le dos un instant ;
 	// - sa main va vers la nouvelle blessure.
 	// Renvoie true si le PNJ etait en train de mourir (agonie en cours).
-	bool AgonyHit(void* target, const Body* b, int n, int i, V3 p)
+	float HitRemaining(float remaining,float loss,float severity,bool adaptive)
+	{
+		if(!(remaining>0.f)) return 0.f;
+		float scale=adaptive?0.65f+0.70f*Unit(severity):1.f;
+		return fminf(remaining,fmaxf(0.05f,remaining*(1.f-Unit(loss*scale))));
+	}
+	float HitLimbPower(float old,float wounded,float severity,bool adaptive)
+	{
+		float factor=adaptive?1.f-(1.f-Unit(wounded))*(0.65f+0.35f*Unit(severity)):Unit(wounded);
+		return Unit(old)*factor;
+	}
+	bool AgonyHit(void* target, const Body* b, int n, int i, V3 p,float severity)
 	{
 		for (MuscleTask& m : g_muscles)
 		{
 			if (m.refID != RefID(target) || m.ref!=target || !m.dying) continue;
 			DWORD now = ReactionNow();
 			float age = (now - m.start) / 1000.f;
-			if (m.death.balance && age < m.death.upTime)
+			bool upright=m.death.balance&&age<m.death.upTime;
+			bool adaptive=g_cfg.adaptiveDeaths&&!m.death.element&&!m.death.explosion;
+			// Les coups pendant la chute et au sol affaiblissent les membres aussi,
+			// mais ne relancent jamais le minuteur de mort.
+			if(age<=m.duration&&(upright||adaptive))
 			{
-				float remaining=m.death.upTime-age;
-				float left=fminf(remaining,fmaxf(0.05f,remaining*(1.f-Unit(g_cfg.hitVitalityLoss))));
-				float cut=remaining-left; // jamais rallonger une agonie par un nouveau coup
-				m.death.upTime -= cut;
-				m.duration -= cut;
-
+				float remaining=upright?m.death.upTime-age:0.f;
+				float left=HitRemaining(remaining,g_cfg.hitVitalityLoss,severity,adaptive);
+				if(upright)
+				{
+					float cut=remaining-left;
+					m.death.upTime-=cut;m.duration-=cut;
+				}
+				if(adaptive) {m.reflex.sampled=false;m.reflex.pulse=0.f;}
 				const char* nm = b[i].name ? b[i].name : "";
 				int side = SideOf(nm);
 				const char* what = "tronc : il se plie";
-				if (side >= 0 && IsLegBone(nm)) { m.legPower[side] *= g_cfg.woundedLimb; what = "jambe : elle flanche"; }
-				else if (side >= 0 && IsArmBone(nm)) { m.armPower[side] *= g_cfg.woundedLimb; what = "bras : il pend"; }
+				if (side >= 0 && IsLegBone(nm)) { m.legPower[side]=HitLimbPower(m.legPower[side],g_cfg.woundedLimb,severity,adaptive); what = "jambe : elle flanche"; }
+				else if (side >= 0 && IsArmBone(nm)) { m.armPower[side]=HitLimbPower(m.armPower[side],g_cfg.woundedLimb,severity,adaptive); what = "bras : il pend"; }
 				else { m.flinchUntil=now+(DWORD)(g_cfg.flinchTime*1000.f); if(strstr(nm,"Head")||strstr(nm,"Neck")) m.death.headWound=true; }
 
 				if (g_cfg.grab && IsHumanoid(b, n) && (m.death.grab || Chance(g_cfg.grabChance)))
 				{
 					int hand = (side >= 0 && IsArmBone(nm)) ? 1 - side : m.death.grab ? m.death.grabHand : (rand() & 1);
 					if (m.armPower[hand] < 0.5f && m.armPower[1 - hand] >= 0.5f) hand = 1 - hand; // la main valide
-					m.death.grab = true;
+					m.death.grab = !adaptive||m.armPower[hand]>=0.20f;
 					m.death.grabHand = hand;
 					snprintf(m.death.wound, sizeof(m.death.wound), "%s", nm);
 					m.death.woundLocal = ToLocal(b[i].rb, p - BodyCenter(b[i].rb));
 				}
 				if (g_cfg.verbose)
-					Log("Agonie de %08X : balle encaissee (%s, %s), encore %.1f s de forces", m.refID, nm, what, left);
+					Log("Agonie de %08X : impact (%s, %s), maintien restant %.1f s", m.refID, nm, what, left);
 			}
 			return true;
 		}
@@ -3356,6 +3401,7 @@ namespace
 		bool activationAttempted;
 		bool hasSnapshot;
 		bool noImpact;
+		bool confirmedFatal;
 		MuscleTask snapshot; // valeurs de pose seulement, jamais de pointeurs d'os
 	};
 	constexpr int kMaxPending = 16;
@@ -3402,13 +3448,15 @@ namespace
 	{
 		return confirmedDead&&n>0&&Dyn(b,ChestOf(b,n));
 	}
-	void QueuePush(void* target, const char* what, const char* bone, V3 J, V3 offset, V3 carry, const DeathStyle* death,const MuscleTask* snapshot=nullptr,bool noImpact=false)
+	// Un candidat issu d'un coup non fatal ne vaut pas confirmation de la cause de mort.
+	bool FreshDeathCandidate(bool confirmed,DWORD elapsed) {return confirmed||elapsed<=200;}
+	void QueuePush(void* target, const char* what, const char* bone, V3 J, V3 offset, V3 carry, const DeathStyle* death,const MuscleTask* snapshot=nullptr,bool noImpact=false,bool confirmedFatal=false)
 	{
 		PendingPush* slot = nullptr;
 		for (PendingPush& p : g_pending)
 		{
 			// nouveau coup sur le meme PNJ, de meme nature : on remplace (le dernier coup avant la mort est le bon)
-			if (p.refID == RefID(target) && p.what && !strcmp(p.what, what)) { slot = &p; break; }
+			if (p.refID == RefID(target) && p.ref==target && p.what && !strcmp(p.what, what)) { slot = &p; break; }
 			if (!slot && !p.refID) slot = &p;
 		}
 		if (!slot)
@@ -3429,6 +3477,7 @@ namespace
 		slot->activationAttempted=false;
 		slot->hasSnapshot=snapshot!=nullptr;
 		slot->noImpact=noImpact;
+		slot->confirmedFatal=confirmedFatal||noImpact;
 		if(snapshot) slot->snapshot=*snapshot;
 	}
 
@@ -3453,7 +3502,19 @@ namespace
 			bool feedback = !strcmp(p.what,"Feedback");
 			if (!death && !g_cfg.livingReactions) { p.refID=0; continue; }
 			if (feedback && (!g_cfg.nativeFeedback || waited>250 || KnockedState(p.ref)!=0)) { p.refID=0; continue; }
-			bool dead = IsDead(p.ref);
+			bool dead=IsDead(p.ref);
+			if(death&&dead&&!p.noImpact&&!p.confirmedFatal&&g_cfg.adaptiveDeaths)
+			{
+				if(!FreshDeathCandidate(false,waited))
+				{
+					// Ne pas attribuer une ancienne poussee a une mort sans lien confirme.
+					p.noImpact=true;p.J=p.carry=p.offset=V3{0,0,0};p.hasSnapshot=false;
+					p.death=DeathStyle{};p.death.motion=ChooseDeathMotion(HitRegion::Torso,0.5f,0.5f);
+					p.death.writhe=g_cfg.writhe&&Chance(g_cfg.writheChance);
+					if(g_cfg.verbose) Log("Mort de %08X : ancien impact ignore (%lu ms)",p.refID,waited);
+				}
+				p.confirmedFatal=true;
+			}
 			if(death&&p.noImpact&&waited<120) continue; // laisser OnHit fournir le profil exact
 			if (!death && dead) { p.refID = 0; continue; }
 			if(feedback && !p.activationAttempted)
@@ -3751,7 +3812,7 @@ namespace
 		if (IsDead(target))
 		{
 			if (!st.deathTick) st.deathTick = ReactionNow();
-			agony = AgonyHit(target, b, n, i, p);
+			agony=AgonyHit(target,b,n,i,p,Unit(dmg*pellets/fmaxf(1.f,g_cfg.balanceMaxDamage)));
 			corpse = agony || st.deathImpulseApplied || ReactionNow() - st.deathTick > 1000;
 		}
 		else if(!fatal) { st.deathTick=0; st.deathImpulseApplied=false; }
@@ -3760,7 +3821,8 @@ namespace
 		// Explosion Reactions joue deja ses animations sur un vivant touche par une explosion : on lui laisse la place
 		if (explosion && g_explosionReactions && g_cfg.yieldExplosionReactions) standing = false;
 		const char* reaction = living ? "tressaille" : "vivant : jeu de base";
-		V3 carry = MoveVelocity(target) * g_cfg.carryVelocity;
+		V3 movement=MoveVelocity(target);
+		V3 carry=movement*g_cfg.carryVelocity;
 		V3 deathCarry = carry;
 		float staggerAt = g_cfg.staggerAt * thresholdMult;
 		float knockAt = g_cfg.knockAt * thresholdMult;
@@ -3826,6 +3888,11 @@ namespace
 		if(!corpse&&g_cfg.muscles&&g_cfg.musclesOnDeath&&(fatal||g_cfg.deferFatal)&&!ds.limp&&!elem&&!explosion)
 		{
 			CapturePoseFromBodies(snapshot,b,n);
+			if(g_cfg.adaptiveDeaths&&!creature&&ds.balance&&(!snapshot.standingPose||AirborneAtImpact(movement.z,snapshot.h0,Len(GravityOf(b[ChestOf(b,n)].rb)))))
+			{
+				snapshot.standingPose=false;snapshot.h0=0.f;
+				ds.balance=false;ds.upTime=0.f;deathPush=push*g_cfg.fatalMult;
+			}
 			prePose=&snapshot;
 		}
 		if (fatal)
@@ -3896,7 +3963,7 @@ namespace
 		if (!corpse && g_cfg.deferFatal && (!pushed||!fatal))
 		{
 			// gardee jusqu'au ragdoll de mort ; sans effet si le PNJ est encore vivant a ce moment-la
-			QueuePush(target,"Mort",b[i].name,dir*deathPush,ToLocal(b[i].rb,p-BodyCenter(b[i].rb)),deathCarry,&ds,prePose);
+			QueuePush(target,"Mort",b[i].name,dir*deathPush,ToLocal(b[i].rb,p-BodyCenter(b[i].rb)),deathCarry,&ds,prePose,false,fatal);
 			deferred = fatal;
 		}
 		if (g_cfg.verbose)
@@ -3964,7 +4031,15 @@ namespace
 			if(At<UInt8>(target,form::kTypeID)==form::kType_Creature&&(!g_cfg.creatures||!g_cfg.creatureMuscles)) return;
 			if(DeathImpulseApplied(target)) return;
 			for(const MuscleTask& task:g_muscles) if(task.refID&&task.ref==target&&task.dying) return;
-			for(const PendingPush& p:g_pending) if(p.refID&&p.ref==target&&p.what&&!strcmp(p.what,"Mort")) return;
+			for(PendingPush& p:g_pending)
+			{
+				if(!p.refID||p.ref!=target||p.refID!=RefID(target)||!p.what||strcmp(p.what,"Mort")) continue;
+				if(p.noImpact||FreshDeathCandidate(p.confirmedFatal,ReactionNow()-p.start))
+				{
+					p.confirmedFatal=true;return;
+				}
+				// Le candidat perime est remplace par le profil sans impact ci-dessous.
+			}
 			Body b[kMaxBodies]; int n=CollectBodies(target,b);
 			int chest=ChestOf(b,n);
 			DeathStyle ds={}; ds.motion=ChooseDeathMotion(HitRegion::Torso,0.5f,float(rand())/RAND_MAX);

@@ -667,6 +667,31 @@ int main()
 		Check(stays&&healthy.m.steps==0&&fabsf(healthy.Height()-10.f)<0.35f,"equilibre adaptatif : maintien symetrique sans pas",healthy.Height());
 	}
 
+	// 45. posture initiale : accepter la course, refuser les poses basses / couchees / en vol.
+	{
+		Check(StandingGeometry(9.f,9.f,10.f,10.f,1.f),"posture : debout",1.f);
+		Check(StandingGeometry(5.f,9.f,10.f,10.f,0.9f),"posture : une jambe etendue",1.f);
+		Check(!StandingGeometry(5.f,6.f,10.f,10.f,1.f),"posture : bassin bas",0.f);
+		Check(!StandingGeometry(9.f,9.f,10.f,10.f,0.3f),"posture : tronc couche",0.f);
+		Check(!StandingGeometry(9.f,9.f,0.f,10.f,1.f),"posture : longueur invalide",0.f);
+		Check(AirborneAtImpact(-7.f,10.f,9.8f)&&!AirborneAtImpact(1.f,10.f,9.8f),"posture : vitesse verticale distinguee",1.f);
+	}
+	// 46. impacts successifs : severite, perte de force locale et aucune prolongation.
+	{
+		float weak=HitRemaining(2.f,0.4f,0.f,true),strong=HitRemaining(2.f,0.4f,1.f,true);
+		Check(strong<weak&&weak<2.f,"impact : severite module le maintien",strong);
+		Check(HitRemaining(0.02f,1.f,1.f,true)<=0.02f&&HitRemaining(0.f,1.f,1.f,true)==0.f,"impact : jamais rallonger",0.f);
+		float a=HitLimbPower(1.f,0.3f,0.f,true),b=HitLimbPower(1.f,0.3f,1.f,true);
+		Check(a>b&&a<1.f&&HitLimbPower(b,0.3f,1.f,true)<b,"impact : affaiblissement local cumulatif",b);
+		Check(fabsf(HitLimbPower(1.f,0.3f,0.f,false)-0.3f)<1e-5f,"impact : mode historique conserve",0.3f);
+	}
+	// 47. cause de mort : candidats recents et confirmes, jamais un ancien coup non fatal.
+	{
+		Check(FreshDeathCandidate(false,199)&&FreshDeathCandidate(false,200),"mort : candidat recent",1.f);
+		Check(!FreshDeathCandidate(false,201)&&!FreshDeathCandidate(false,1000),"mort : candidat perime",0.f);
+		Check(FreshDeathCandidate(true,1000),"mort : impact confirme garde pendant attente physique",1.f);
+	}
+
 	// Pour information (pas un test) : ce qu'il fait selon la force de la poussee, sur 5 secondes
 	printf("\nPoussee (x h0/T0)  ->  resultat sur 5 s\n");
 	for (float push : {0.1f, 0.2f, 0.4f, 0.6f, 0.9f, 1.3f, 1.8f})
