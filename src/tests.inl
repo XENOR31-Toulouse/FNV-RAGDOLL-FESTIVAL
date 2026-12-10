@@ -419,6 +419,14 @@ int main()
 		Check(fabsf(FootprintDistance({0,2,0},segment,3,q)-2.f)<1e-5f,"polygone : deux appuis",2.f);
 	}
 
+	// 27. relever : mouvement du tronc borne, vers l'appui reel.
+	{
+		V3 goal=RecoveryGoal({0,0,1},{5,0,0},0.f,10.f,0.68f);
+		Check(fabsf(goal.x-1.8f)<1e-4f&&fabsf(goal.z-6.8f)<1e-4f,"relever : cible verticale et translation bornees",goal.x);
+		goal=RecoveryGoal({0,0,1},{0.5f,0,0},0.f,10.f,0.68f);
+		Check(fabsf(goal.x-0.5f)<1e-4f,"relever : appui proche sans depassement",goal.x);
+	}
+
 	// Pour information (pas un test) : ce qu'il fait selon la force de la poussee, sur 5 secondes
 	printf("\nPoussee (x h0/T0)  ->  resultat sur 5 s\n");
 	for (float push : {0.1f, 0.2f, 0.4f, 0.6f, 0.9f, 1.3f, 1.8f})

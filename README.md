@@ -6,6 +6,8 @@ Plugin xNVSE pour Fallout New Vegas : les PNJ **vivants** réagissent physiqueme
 
 ## Nouveautés 0.18.0-alpha
 
+- Relèvement assisté : conserve les mains/pieds porteurs et rapproche progressivement le tronc des appuis réels, sans continuer à marcher pendant un renversement. L'élan du coup fatal ne doit plus être transféré deux fois. F8 collecte aussi les signatures natives et le temps PSI (lecture seule, pour vérifier un futur hook).
+
 - Profil morphologique des créatures à partir des membres porteurs distaux, polygone convexe d'appui et point de capture ; bipèdes, quadrupèdes et multipèdes ont des exigences de contact différentes. Les squelettes non reconnus n'ont pas d'assistance debout expérimentale.
 - Limite des ragdolls pilotés réglable de 1 à 24 (8 par défaut), journal de coût CPU de la boucle des muscles facultatif. Pas de revendication de gain de FPS sans mesures en jeu.
 

@@ -210,7 +210,7 @@ namespace nativephysics
 	constexpr UInt32 kSetFeedbackActive = 0x00C7B6A0;
 	constexpr UInt32 kFeedbackAvailable = 0x28C, kFeedbackEnabled = 0x28D, kFeedbackActive = 0x28E;
 	constexpr UInt32 kWorldSimulation = 0x08, kSimulationWorld = 0x0C, kSimulationPsiTime = 0x18;
-	// hkpWorld::stepDeltaTime = 0x00C91B10 ; pas patche (thread physique / sous-pas).
+	constexpr UInt32 kStepDeltaTime = 0x00C91B10; // adresse documentee, lecture de diagnostic seulement
 }
 
 // ---- Horloge moteur (xNVSE GameAPI.h/.cpp, Hooks_Gameplay.cpp) ----
