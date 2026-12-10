@@ -929,20 +929,32 @@ namespace
 	{
 		float quiet;
 		float started;
-		float previousVz;
-		bool sampled, entered;
+		float previousVz, unstable;
+		bool sampled, entered, active;
 		bool Observe(float dt,float h,float g,float relativeHeight,float speed,float angular,float vz,bool support,bool requireSupport)
 		{
-			if(!(dt>0.f&&h>0.f&&g>0.f)||!std::isfinite(speed)||!std::isfinite(vz)||
-				!std::isfinite(relativeHeight)||!std::isfinite(angular)) { quiet=0.f; sampled=false; return false; }
+			if(!(dt>0.f&&h>0.f&&g>0.f)||!std::isfinite(h)||!std::isfinite(g)||!std::isfinite(speed)||!std::isfinite(vz)||
+				!std::isfinite(relativeHeight)||!std::isfinite(angular))
+			{ quiet=unstable=0.f; sampled=active=false; return false; }
 			float t0=sqrtf(h/g);
 			bool stableAcceleration=sampled&&fabsf(vz-previousVz)/dt<0.65f*g;
 			previousVz=vz; sampled=true;
+			// Hysteresis : les gestes au sol ne doivent pas eux-memes faire sortir le controleur.
+			if(active)
+			{
+				bool clearlyAirborne=relativeHeight>=0.62f*h||speed>=0.65f*h/t0||angular>=3.2f/t0;
+				bool unstableContact=requireSupport?!support:(!support&&!stableAcceleration&&vz<0.f);
+				unstable=unstableContact?unstable+dt:0.f;
+				if(!clearlyAirborne&&unstable<0.10f) return true;
+				active=false; quiet=unstable=0.f;
+				return false;
+			}
 			bool low=relativeHeight<0.42f*h;
 			bool slow=speed<0.25f*h/t0&&angular<1.6f/t0;
 			bool candidate=low&&slow&&(support||(!requireSupport&&stableAcceleration));
 			quiet=candidate?fminf(0.35f,quiet+dt):0.f;
-			return quiet>=0.18f;
+			active=quiet>=0.18f;
+			return active;
 		}
 	};
 	float CurlRadius(float rest,float curl) { return fmaxf(0.f,rest)*Unit(curl); }
@@ -1407,8 +1419,10 @@ namespace
 	// deux os, le corps entier n'est pas propulse.
 	void PullBody(const Body* b, int hand, int chest, V3 target, float kp, float kd, float maxDv, float strength, float dt)
 	{
+		if(hand<0||chest<0||hand==chest||!Finite(target)||!(dt>0.f)||!std::isfinite(strength)||strength<=0.f) return;
 		UInt8* h = b[hand].rb;
 		UInt8* c = b[chest].rb;
+		if(!hk::IsDynamic(At<UInt8>(h,hk::kMotionType))||!hk::IsDynamic(At<UInt8>(c,hk::kMotionType))) return;
 		V3 e = target - BodyCenter(h);
 		V3 vrel = Load3(h, hk::kLinVelocity) - Load3(c, hk::kLinVelocity);
 		// pas de calcul trop long (jeu qui rame) : le ressort ne doit pas depasser sa cible ni inverser la vitesse
@@ -1419,7 +1433,7 @@ namespace
 		maxDv *= dt * 60.f;
 		if (l > maxDv) dv = dv * (maxDv / l);
 		float imh = At<float>(h, hk::kInvMass), imc = At<float>(c, hk::kInvMass);
-		if (imh + imc <= 0.f) return;
+		if(!(imh>0.f&&imc>0.f)||!std::isfinite(imh+imc)||!Finite(dv)) return;
 		V3 J = dv * (1.f / (imh + imc)); // impulsion qui change la vitesse relative de dv
 		AddLinVel(h, J * imh);
 		AddLinVel(c, J * -imc);
@@ -2288,6 +2302,8 @@ namespace
 		if(m.hasPose&&(m.poseCount!=n||m.poseSignature!=BodySignature(b,n)))
 		{
 			m.hasPose=false; m.h0=0.f; m.liveBalance=false; m.recovery=false;
+			m.bodyScale=m.reach=0.f; m.armReach[0]=m.armReach[1]=m.legRest[0]=m.legRest[1]=0.f;
+			CaptureLimbLengths(m,b,n);
 			if(m.death.upTime>age) { if(m.dying) m.duration-=m.death.upTime-age; m.death.upTime=age; m.stepFoot=-1; }
 		}
 		if (m.awaitDynamic)
@@ -2806,13 +2822,13 @@ namespace
 	// Ajoute la meme vitesse a tous les corps dynamiques : l'elan que l'acteur avait avant de tomber.
 	int AddVelocityToAll(const Body* b, int n, V3 v)
 	{
-		if (Len(v) < 1e-3f) return 0;
+		if (!Finite(v)||Len(v)<1e-3f) return 0;
 		int done = 0;
 		for (int k = 0; k < n; ++k)
 		{
 			if (!hk::IsDynamic(At<UInt8>(b[k].rb, hk::kMotionType))) continue;
-			float* lv = &At<float>(b[k].rb, hk::kLinVelocity);
-			lv[0] += v.x; lv[1] += v.y; lv[2] += v.z;
+			if(!Finite(Load3(b[k].rb,hk::kLinVelocity)+v)) continue;
+			AddLinVel(b[k].rb,v);
 			Wake(b[k].rb);
 			++done;
 		}

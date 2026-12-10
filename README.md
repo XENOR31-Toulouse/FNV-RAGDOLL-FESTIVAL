@@ -6,8 +6,9 @@ Plugin xNVSE pour Fallout New Vegas : les PNJ **vivants** réagissent physiqueme
 
 ## Nouveautés 0.20.0-alpha
 
-- Morts adaptatives : la phase de mouvements au sol attend une posture basse, une vitesse et une rotation faibles, et une accélération verticale stabilisée pendant plusieurs images. En mode TerrainAware, un contact est également nécessaire. Sans sol confirmé, la phase est abandonnée après un délai borné. Aucun redémarrage des mouvements si le corps est de nouveau projeté.
+- Morts adaptatives : la phase de mouvements au sol attend une posture basse, une vitesse et une rotation faibles, et une accélération verticale stabilisée pendant plusieurs images. En mode TerrainAware, un contact est également nécessaire. Sans sol confirmé, la phase est abandonnée après un délai borné. Aucun redémarrage de leur durée si le corps est de nouveau projeté. Des seuils de sortie plus souples évitent que les gestes au sol interrompent eux-mêmes la phase.
 - Longueurs des bras et des jambes mesurées sur le squelette capturé. Les cibles des jambes repliées sont relatives à une longueur fixe et non recalculées en raccourcissant le membre à chaque image.
+- Les muscles de traction ne modifient plus les corps encore animés ; les vitesses non finies sont refusées.
 - Écoute xNVSE OnDeath : lorsqu'aucun impact fatal exploitable n'est en attente, une mort peut démarrer les muscles sans impulsion artificielle, après une courte fenêtre permettant à OnHit de fournir son profil. Pas de maintien debout imposé à une mort sans impact connu.
 
 Les améliorations de cette version sont comprises dans bAdaptiveDeaths=1, actif par défaut. La détection du sol hors TerrainAware reste une heuristique cinématique, pas une preuve de contact ; valider sur pentes, chutes longues et corps déjà couchés. L'événement OnDeath est documenté dans [xNVSE EventManager.cpp](https://github.com/xNVSE/NVSE/blob/master/nvse/nvse/EventManager.cpp), son ordre réel avec OnHit reste à vérifier en jeu.
