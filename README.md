@@ -2,7 +2,16 @@
 
 Plugin xNVSE pour Fallout New Vegas : les PNJ **vivants** réagissent physiquement aux coups. Le mod est autonome : il remplace le mod Ragdolls (ne pas les activer ensemble). Conception : [docs/00-conception.md](docs/00-conception.md).
 
-État : version 0.22.0-alpha, **pas encore testée en jeu** (les calculs d'équilibre sont vérifiés hors du jeu par `test.cmd`). Les PNJ vivants restent ceux du jeu de base : tout se joue à leur mort, façon Euphoria, exagérée. Presque chaque mort (tir à la tête compris) commence par une **agonie debout** : ses jambes le portent en poussant sur le sol, il se retient, fait des pas pour se rattraper quand la balle ou son élan le déséquilibrent (point de capture), mouline des bras, regarde son tireur, porte la main à sa blessure, encaisse les balles suivantes (jambe touchée qui flanche, bras qui pend, dos qui plie). Il tombe quand il perd vraiment l'équilibre ou que ses forces sont parties, se protège en tombant, puis se tord au sol. Explosions, feu et courant ont leurs propres morts ; les créatures ont un modèle plus simple.
+État : version 0.23.0-alpha, **pas encore testée en jeu** (les calculs d'équilibre sont vérifiés hors du jeu par `test.cmd`). Les PNJ vivants restent ceux du jeu de base : tout se joue à leur mort, façon Euphoria, exagérée. Presque chaque mort (tir à la tête compris) commence par une **agonie debout** : ses jambes le portent en poussant sur le sol, il se retient, fait des pas pour se rattraper quand la balle ou son élan le déséquilibrent (point de capture), mouline des bras, regarde son tireur, porte la main à sa blessure, encaisse les balles suivantes (jambe touchée qui flanche, bras qui pend, dos qui plie). Il tombe quand il perd vraiment l'équilibre ou que ses forces sont parties, se protège en tombant, puis se tord au sol. Explosions, feu et courant ont leurs propres morts ; les créatures ont un modèle plus simple.
+
+## Nouveautés 0.23.0-alpha
+
+- Transfert progressif de charge selon la position du centre de masse et la capacité des jambes. Un pied sans appui perd immédiatement sa charge ; le calcul des impulsions opposées reste conservatif.
+- Choix du pied de récupération selon sa force, celle de l'appui restant, la charge et la direction du déséquilibre. Pas latéraux et croisements limités, avec un arc de contournement approximatif hors TerrainAware. Aucun balayage du volume de la jambe ; le mode TerrainAware conserve ses trajectoires précédemment vérifiées par rayons.
+- Fatigue locale par articulation, dépendant de l'écart de pose et de la vitesse angulaire relative. Elle affaiblit progressivement le maintien, les membres et le tronc, sans remplacer la durée de mort réglée dans le MCM.
+- Le tronc perd progressivement son autorité de redressement et s'incline selon l'asymétrie des jambes.
+
+Actif avec bAdaptiveDeaths=1, sans nouveau réglage ni offset mémoire. La fatigue est un modèle de comportement borné, non une simulation physiologique. Les appuis par défaut restent estimés. Les tests de géométrie et du mannequin ne valident pas les collisions et contraintes natives.
 
 ## Nouveautés 0.22.0-alpha
 

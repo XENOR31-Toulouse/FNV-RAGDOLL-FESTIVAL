@@ -19,8 +19,8 @@
 
 namespace
 {
-	constexpr UInt32 kPluginVersion = 22;            // pour xNVSE : entier qui augmente a chaque version publiee
-	constexpr const char* kVersionName = "0.22.0-alpha"; // pour les joueurs : version du paquet
+	constexpr UInt32 kPluginVersion = 23;            // pour xNVSE : entier qui augmente a chaque version publiee
+	constexpr const char* kVersionName = "0.23.0-alpha"; // pour les joueurs : version du paquet
 	constexpr const char* kPluginName = "NVReactiveRagdoll";
 
 	PluginHandle g_handle = 0xFFFFFFFF;
@@ -1063,6 +1063,10 @@ namespace
 		float protectionBlend;
 		float floorBlend;
 		bool balanceGrounded[2]; // contacts estimes avant nos impulsions
+		float loadShare[2];
+		V3 stepArc;
+		float jointFatigue[kMaxBodies],legFatigue[2],armFatigue[2],trunkFatigue;
+		UInt32 fatigueSignature;
 	};
 	constexpr int kMaxMuscles = 24;
 	SInt32 KnockedState(void* actorRef); // plus bas
@@ -1829,6 +1833,118 @@ namespace
 		return false;
 	}
 
+	// Repartition de charge entre appuis : geometrie, force disponible, transition continue.
+	// Une jambe en l'air n'a jamais de charge, meme pendant le lissage.
+	void LoadDistribution(V3 com,const V3* foot,const bool* grounded,const float* capacity,float dt,float t0,float* load)
+	{
+		float a=grounded[0]?Unit(capacity[0]):0.f,b=grounded[1]?Unit(capacity[1]):0.f;
+		if(!(a+b>1e-5f)) {load[0]=load[1]=0.f;return;}
+		if(a<=1e-5f) {load[0]=0.f;load[1]=1.f;return;}
+		if(b<=1e-5f) {load[0]=1.f;load[1]=0.f;return;}
+		V3 axis=foot[1]-foot[0],offset=com-foot[0];axis.z=offset.z=0.f;
+		float d2=Dot(axis,axis),u=d2>1e-8f?Unit(Dot(offset,axis)/d2):0.5f;
+		float w0=a*(0.2f+0.8f*(1.f-u)),w1=b*(0.2f+0.8f*u);
+		float desired=w0/(w0+w1);
+		float previous=load[0]+load[1]>0.5f?Unit(load[0]):desired;
+		float alpha=1.f-expf(-8.f*fmaxf(0.f,dt)/fmaxf(0.01f,t0));
+		load[0]=Unit(previous+(desired-previous)*alpha);load[1]=1.f-load[0];
+	}
+	float FatigueAvailability(float fatigue) { return 1.f-0.60f*Unit(fatigue); }
+	float AccumulateFatigue(float fatigue,float work,float dt,float t0)
+	{
+		// Petite perte locale irreversiblement pendant cette reaction de mort, bornee.
+		return Unit(Unit(fatigue)+Unit(work)*0.32f*fmaxf(0.f,dt)/fmaxf(0.01f,t0));
+	}
+	float LegCapacity(const MuscleTask& m,int s)
+	{ return Unit(m.legPower[s])*FatigueAvailability(m.legFatigue[s]); }
+	float ArmCapacity(const MuscleTask& m,int s)
+	{ return Unit(m.armPower[s])*FatigueAvailability(m.armFatigue[s]); }
+
+	// Choix de la jambe de balancement : garder un appui assez fort, decharger
+	// la jambe qui part et privilegier un pas lateral non croise.
+	int AdaptiveSwingFoot(V3 cp,const V3* foot,const bool* grounded,const float* capacity,const float* load,V3 right,float h)
+	{
+		if(!(h>0.f)||!Finite(cp)) return -1;
+		right.z=0.f;right=Norm(right);
+		int best=-1;float bestScore=-1e30f;
+		for(int s=0;s<2;++s)
+		{
+			int other=1-s;
+			if(!grounded[other]||capacity[other]<0.16f||capacity[s]<0.12f) continue;
+			V3 travel=cp-foot[s],fromSupport=cp-foot[other];travel.z=fromSupport.z=0.f;
+			float side=s?1.f:-1.f;
+			float cross=fmaxf(0.f,-side*Dot(fromSupport,right)/h);
+			float score=0.85f*Unit(capacity[other])+0.35f*Unit(capacity[s])
+				+0.30f*(1.f-Unit(load[s]))-0.38f*Len(travel)/h-0.95f*cross;
+			if(score>bestScore) {bestScore=score;best=s;}
+		}
+		return best;
+	}
+	// Un pas peut franchir legerement l'axe du pied porteur si le point de capture
+	// le justifie. Un arc avant/arriere contourne le pied, sans pretendre a un sweep.
+	V3 AdaptiveLanding(V3 cp,V3 other,V3 right,V3 err,int s,float h,float width,float zone,V3& arc)
+	{
+		arc={};
+		if(!(h>0.f)) return other;
+		right.z=0.f;right=Norm(right);err.z=0.f;
+		V3 target=cp+err*(0.5f*zone);target.z=other.z;
+		V3 d=target-other;
+		if(Len(right)>0.5f)
+		{
+			float sign=s?1.f:-1.f;
+			float lateral=Dot(d,right)*sign;
+			float separation=Clamp(width*0.45f,0.06f*h,0.17f*h);
+			if(lateral>=-0.20f*h)
+			{
+				d=d+right*((fmaxf(separation,lateral)-lateral)*sign);
+			}
+			else
+			{
+				// Traverser seulement si la cible de recuperation est franchement de l'autre cote.
+				float crossed=fmaxf(-0.25f*h,lateral);
+				d=d+right*((crossed-lateral)*sign);
+				V3 forward=Norm(Cross(V3{0,0,1},right));
+				if(Dot(d,forward)<0.f) forward=forward*-1.f;
+				arc=forward*(0.14f*h);
+			}
+		}
+		float length=Len(d);
+		if(length>0.90f*h) d=d*(0.90f*h/length);
+		return other+d;
+	}
+	// Mise a jour une fois par image AVANT les efforts. Les articulations les plus
+	// sollicitees perdent de l'autorite plus vite ; ce n'est pas une simulation metabolique.
+	void UpdateFatigue(MuscleTask& m,const Body* b,int n,float dt,float t0)
+	{
+		UInt32 signature=BodySignature(b,n);
+		if(signature!=m.fatigueSignature)
+		{
+			memset(m.jointFatigue,0,sizeof(m.jointFatigue));
+			m.fatigueSignature=signature;
+		}
+		float leg[2]={},arm[2]={},trunk=0.f;int nl[2]={},na[2]={},nt=0;
+		for(int k=0;k<n;++k)
+		{
+			int p=b[k].parent;
+			if(p<0||p>=n||!Dyn(b,k)||!Dyn(b,p)) continue;
+			float speed=Len(Load3(b[k].rb,hk::kAngVelocity)-Load3(b[p].rb,hk::kAngVelocity));
+			if(!std::isfinite(speed)) continue;
+			float work=Unit(0.18f+0.18f*speed*t0);
+			if(m.hasPose&&m.poseCount==n&&m.poseSignature==signature)
+			{
+				float error=Len(RotVec(Mul(Mul(RotOf(b[p].rb),m.pose[k]),Tr(RotOf(b[k].rb))))));
+				if(std::isfinite(error)) work=Unit(work+0.32f*error);
+			}
+			m.jointFatigue[k]=AccumulateFatigue(m.jointFatigue[k],work,dt,t0);
+			const char* name=b[k].name?b[k].name:"";int s=SideOf(name);
+			if(s>=0&&IsLegBone(name)) {leg[s]+=m.jointFatigue[k];++nl[s];}
+			else if(s>=0&&IsArmBone(name)) {arm[s]+=m.jointFatigue[k];++na[s];}
+			else if(strstr(name,"Spine")) {trunk+=m.jointFatigue[k];++nt;}
+		}
+		for(int s=0;s<2;++s) {m.legFatigue[s]=nl[s]?leg[s]/nl[s]:0.f;m.armFatigue[s]=na[s]?arm[s]/na[s]:0.f;}
+		m.trunkFatigue=nt?trunk/nt:0.f;
+	}
+
 	// Equilibre d'un humain mourant, facon Euphoria. Renvoie false quand il a perdu l'equilibre (`why` dit pourquoi).
 	//
 	// Unites : longueurs en h0 (hauteur du bassin debout), temps en T0 = racine(h0 / g), le temps de chute naturel du
@@ -1892,6 +2008,8 @@ namespace
 		bool grounded[2];
 		int ng = 0;
 		float base = 0.f, powerSum = 0.f;
+		bool adaptive=m.dying&&g_cfg.adaptiveDeaths;
+		float capacity[2]={adaptive?LegCapacity(m,0):m.legPower[0],adaptive?LegCapacity(m,1):m.legPower[1]};
 		V3 mid = {0, 0, 0};
 		for (int s = 0; s < 2; ++s)
 		{
@@ -1904,14 +2022,24 @@ namespace
 			++ng;
 			base += fp[s].z;
 			mid = mid + fp[s];
-			powerSum += m.legPower[s];
+			powerSum += capacity[s];
 		}
+		if(adaptive) LoadDistribution(com,fp,grounded,capacity,dt,T0,m.loadShare);
 		float power = 0.f, h = h0;
 		if (ng)
 		{
 			base /= ng;
 			mid = mid * (1.f / ng);
 			power = powerSum / ng * vital;
+			if(adaptive)
+			{
+				V3 weighted=fp[0]*m.loadShare[0]+fp[1]*m.loadShare[1];
+				if(m.loadShare[0]+m.loadShare[1]>0.5f)
+				{
+					mid=mid*0.65f+weighted*0.35f;
+					power=(0.70f*powerSum/ng+0.30f*(capacity[0]*m.loadShare[0]+capacity[1]*m.loadShare[1]))*vital;
+				}
+			}
 			h = pel.z - base;
 			m.groundZ += (base - m.groundZ) * Clamp(dt * 5.f, 0.f, 1.f);
 			m.airTime = 0.f;
@@ -1929,7 +2057,7 @@ namespace
 			for (int s = 0; s < 2; ++s)
 			{
 				if (!grounded[s]) continue;
-				float share = powerSum > 0.f ? m.legPower[s] / powerSum : 1.f / ng;
+				float share=adaptive?m.loadShare[s]:powerSum>0.f?capacity[s]/powerSum:1.f/ng;
 				float ml = MassOf(b[calf[s]].rb) + MassOf(b[foot[s]].rb);
 				if (!(ml > 0.f)) return;
 				factor[s] = -Mup * share / ml;
@@ -1987,7 +2115,10 @@ namespace
 
 		if (m.stepFoot < 0 && d > zone && vital > 0.15f && now - m.lastStepEnd > 60 && now>=m.nextStepProbe)
 		{
-			int f = SwingFoot(cp,fp,grounded);
+			V3 right=fp[1]-fp[0];right.z=0.f;right=Norm(right);
+			V3 facing=ToWorld(b[chest].rb,m.chestForwardLocal);facing.z=0.f;
+			if(Len(facing)>0.5f) right=Norm(Cross(facing,up)); // orientation anatomique, meme apres un pas croise
+			int f=adaptive?AdaptiveSwingFoot(cp,fp,grounded,capacity,m.loadShare,right,h0):SwingFoot(cp,fp,grounded);
 			if (f >= 0 && grounded[1 - f])
 			{
 				V3 other = fp[1 - f];
@@ -2002,12 +2133,15 @@ namespace
 				float maxStep = 0.9f * h0; // pas plus long que la jambe
 				if (Len(reach) > maxStep) reach = Norm(reach) * maxStep;
 				V3 landing = {other.x + reach.x, other.y + reach.y, other.z};
+				m.stepArc={};
+				if(adaptive) landing=AdaptiveLanding(cp,other,right,m.errDir,f,h0,m.stanceWidth,zone,m.stepArc);
 				bool validLanding = true;
 				m.adaptiveLift=g_cfg.stepLift*h0;
 				if(g_cfg.terrainAware)
 				{
 					V3 desired=landing;
 					validLanding=PlanLanding(b,n,b[foot[1-f]].rb,other,fp[f],desired,h0,landing,m.adaptiveLift);
+					m.stepArc={}; // le rayon de PlanLanding ne valide pas une trajectoire courbe
 					if(!validLanding) m.nextStepProbe=now+120;
 				}
 				if (validLanding)
@@ -2015,7 +2149,8 @@ namespace
 					m.stepTarget = landing;
 					m.stepStart = fp[f];
 					m.stepFoot = f;
-					float tempo=m.dying&&g_cfg.adaptiveDeaths?m.death.motion.tempo:1.f;
+					float tempo=adaptive?m.death.motion.tempo:1.f;
+					if(adaptive) tempo*=Clamp(0.78f+0.35f*(1.f-capacity[f])+0.15f*(1.f-m.imbalance),0.7f,1.3f);
 					m.stepDur=Clamp(g_cfg.stepTime*T0*tempo,0.05f,2.f);
 					m.stepEnd = now + (DWORD)(m.stepDur * 1000.f);
 					++m.steps;
@@ -2028,9 +2163,11 @@ namespace
 			float phase = Clamp(1.f - (float)(m.stepEnd - now) / (m.stepDur * 1000.f), 0.f, 1.f);
 			float ease = phase * phase * (3.f - 2.f * phase);
 			V3 want = m.stepStart + (m.stepTarget - m.stepStart) * ease;
-			want.z += m.adaptiveLift * sinf(3.14159f * phase); // le pied se leve puis se pose
+			float arc=sinf(3.14159f*phase);
+			want=want+m.stepArc*arc;
+			want.z+=m.adaptiveLift*arc; // le pied se leve puis se pose
 			float w = 6.f / m.stepDur;                              // le pied suit sa trajectoire en une fraction du pas
-			PullBody(b,foot[f],pelvis,want,w*w,2.f*w,2.f*h0/m.stepDur,Clamp(m.legPower[f]*vital,0.f,1.f),dt);
+			PullBody(b,foot[f],pelvis,want,w*w,2.f*w,2.f*h0/m.stepDur,Clamp(capacity[f]*vital,0.f,1.f),dt);
 			touched[foot[f]] = touched[pelvis] = true;
 		}
 
@@ -2046,8 +2183,14 @@ namespace
 			float phase=m.dying&&g_cfg.adaptiveDeaths?m.death.motion.phase:0.f;
 			V3 want=Norm(up+leanDir*lean+side*(g_cfg.sway*sinf(age*4.8f+phase))
 				+m.fallDir*(g_cfg.sway*0.5f*sinf(age*3.1f+phase)));
+			if(adaptive)
+			{
+				V3 lateral=fp[1]-fp[0];lateral.z=0.f;lateral=Norm(lateral);
+				float asymmetry=capacity[0]-capacity[1];
+				want=Norm(want+lateral*(0.18f*asymmetry*(1.f-vital))+leanDir*(0.22f*m.trunkFatigue));
+			}
 			V3 turn = TurnTo(spine, want, 3.14159f);
-			V3 wWant = turn * (g_cfg.uprightGain / T0);
+			V3 wWant = turn * (g_cfg.uprightGain / T0)*(adaptive?FatigueAvailability(m.trunkFatigue):1.f);
 			V3 wNow = (Load3(b[chest].rb, hk::kAngVelocity) + Load3(b[pelvis].rb, hk::kAngVelocity)) * 0.5f;
 			V3 dw = (wWant - wNow) * (Clamp(dt * 3.f / T0, 0.f, 1.f) * Clamp(power, 0.f, 1.f));
 			AddAngVel(b[chest].rb, dw);
@@ -2709,6 +2852,13 @@ namespace
 		else strength = g_cfg.writheStrength * (1.f - (age - fallEnd) / (g_cfg.writheTime > 0.f ? g_cfg.writheTime : 1.f));
 		strength=Unit(strength);
 		if(airborneAfterFloor) return true;
+		bool fatigueActive=m.dying&&g_cfg.adaptiveDeaths&&humanoid&&!m.death.element&&!m.death.explosion;
+		if(fatigueActive)
+		{
+			float size=m.h0>0.f?m.h0:m.bodyScale;
+			float t0=sqrtf(fmaxf(0.01f,size)/Len(GravityOf(b[chest].rb)));
+			UpdateFatigue(m,b,n,dt,t0);
+		}
 		bool touched[kMaxBodies] = {};
 		InternalMotion internal={};
 		// Les saisies externes et les corps encore animes ne sont pas un systeme ferme.
@@ -2897,7 +3047,7 @@ namespace
 					if(Len(offset)<=radius) continue; // ne pas etendre une jambe deja repliee
 					target=pel+Norm(offset)*radius;
 				}
-				PullHand(b,k,pelvis,target,strength*g_cfg.writhePull*(adaptiveCoordination?m.floorBlend:1.f),dt);
+				PullHand(b,k,pelvis,target,strength*g_cfg.writhePull*(adaptiveCoordination?m.floorBlend*LegCapacity(m,s):1.f),dt);
 				touched[k] = touched[pelvis] = true;
 			}
 		}
@@ -2945,6 +3095,7 @@ namespace
 				if (leg && side >= 0) mul *= m.legPower[side];                 // jambe touchee
 				if (arm && side >= 0) mul *= m.armPower[side];                 // bras touche : il pend
 				if(adaptiveCoordination) mul*=arm?1.f-0.8f*m.protectionBlend:leg?1.f-0.45f*m.protectionBlend:1.f;
+				if(fatigueActive) mul*=FatigueAvailability(m.jointFatigue[k]);
 				if (leg && upright && m.stepFoot >= 0 && side == m.stepFoot)
 					mul *= g_cfg.stepLegRelax;                                 // la jambe qui fait le pas se laisse porter
 				if (flinch && !leg && !arm && !headPart) mul *= 0.15f;         // une balle dans le tronc : le dos se plie
@@ -2964,6 +3115,7 @@ namespace
 				float damp = headPart ? ((m.death.headWound && upright) ? 0.03f : g_cfg.neckDamping) : g_cfg.jointDamping;
 				if (elem == kElem_Shock) damp *= 2.f; // muscles contractes par le courant
 				damp *= strength;
+				if(fatigueActive) damp*=FatigueAvailability(m.jointFatigue[k]);
 				if (damp > 0.9f) damp = 0.9f;
 				damp = 1.f - powf(1.f - damp, dt * 60.f); // reglage donne pour 60 images/s, meme effet a tout framerate
 				V3 wrel = Load3(ck, hk::kAngVelocity) - Load3(cp, hk::kAngVelocity);
@@ -3010,7 +3162,7 @@ namespace
 					int knee=FindBody(b,n,s?"Bip01 R Calf":"Bip01 L Calf");
 					int foot=FindBody(b,n,s?"Bip01 R Foot":"Bip01 L Foot");
 					V3 pole=frame.anterior+frame.right*(s?0.12f:-0.12f);
-					GuideBend(b,root,knee,foot,pole,m.legSegments[s],strength*m.legPower[s],dt,touched);
+					GuideBend(b,root,knee,foot,pole,m.legSegments[s],strength*LegCapacity(m,s),dt,touched);
 				}
 			}
 		}
@@ -3080,7 +3232,7 @@ namespace
 				target=sh+m.guardOffset[s];
 				int elbow=FindBody(b,n,s?"Bip01 R Forearm":"Bip01 L Forearm");
 				V3 pole=frame.right*(s?0.7f:-0.7f)-frame.anterior*0.25f+V3{0,0,-0.5f};
-				GuideBend(b,shoulder,elbow,hand,pole,m.armSegments[s],strength*m.armPower[s]*mix*m.protectionBlend,dt,touched);
+				GuideBend(b,shoulder,elbow,hand,pole,m.armSegments[s],strength*ArmCapacity(m,s)*mix*m.protectionBlend,dt,touched);
 			}
 			if (g_cfg.terrainAware && g_cfg.braceEnvironment && !writhing && elem == kElem_None
 				&& !(wound >= 0 && s == m.death.grabHand) && (!upright || m.imbalance > 0.3f))
@@ -3105,7 +3257,7 @@ namespace
 			V3 reachVec=target-sh; float targetDist=Len(reachVec);
 			if(!Finite(target)||!std::isfinite(targetDist)||!(m.reach>0.f)) continue;
 			if(targetDist>m.reach) target=sh+reachVec*(m.reach/targetDist);
-			PullHand(b,hand,chest,target,pull*m.armPower[s],dt);
+			PullHand(b,hand,chest,target,pull*(fatigueActive?ArmCapacity(m,s):m.armPower[s]),dt);
 			touched[hand] = touched[chest] = true;
 		}
 
