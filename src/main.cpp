@@ -345,26 +345,56 @@ namespace
 		{"Death", "fVanillaImpulseMult", gmst::fGameplayImpulseMultBiped, true},
 	};
 
+	// Les reglages du moteur sont globaux : restaurer seulement les valeurs encore a nous
+	// quand le mod est desactive ou une cle commentee, sans ecraser une modification d'un autre mod.
+	struct SettingOverride
+	{
+		bool owned = false;
+		UInt32 original = 0, applied = 0;
+		UInt32 Restore(UInt32 current)
+		{
+			UInt32 result = owned && current == applied ? original : current;
+			owned = false;
+			return result;
+		}
+		UInt32 Set(UInt32 current, UInt32 next)
+		{
+			if (!owned || current != applied) original = current;
+			owned = true;
+			applied = next;
+			return next;
+		}
+	};
+	SettingOverride g_overrides[sizeof(kGameSettings)/sizeof(kGameSettings[0])];
+
 	void ApplyGameSettings()
 	{
-		for (const GameSetting& s : kGameSettings)
+		for (unsigned i=0; i<sizeof(kGameSettings)/sizeof(kGameSettings[0]); ++i)
 		{
+			const GameSetting& s = kGameSettings[i];
 			void* setting = (void*)s.addr;
 			const char* name = At<const char*>(setting, ini::kName);
 			char buf[64];
 			GetPrivateProfileStringA(s.section, s.key, "", buf, sizeof(buf), g_iniPath);
+			UInt32 before = At<UInt32>(setting, ini::kValue), after = before;
+			bool apply = g_cfg.enabled && buf[0];
+			UInt32 value = 0;
+			if (apply && s.isFloat)
+			{
+				float v = (float)atof(buf);
+				apply = std::isfinite(v);
+				memcpy(&value,&v,sizeof(value));
+			}
+			else if (apply) value = (UInt32)atoi(buf);
+			after = apply ? g_overrides[i].Set(before,value) : g_overrides[i].Restore(before);
+			if (after != before) At<UInt32>(setting,ini::kValue)=after;
 			if (s.isFloat)
 			{
-				float before = At<float>(setting, ini::kValue);
-				if (buf[0]) At<float>(setting, ini::kValue) = (float)atof(buf);
-				Log("  %-32s %g -> %g", name ? name : s.key, before, At<float>(setting, ini::kValue));
+				float b,v;
+				memcpy(&b,&before,sizeof(b)); memcpy(&v,&after,sizeof(v));
+				Log("  %-32s %g -> %g",name ? name : s.key,b,v);
 			}
-			else
-			{
-				UInt32 before = At<UInt32>(setting, ini::kValue);
-				if (buf[0]) At<UInt32>(setting, ini::kValue) = (UInt32)atoi(buf);
-				Log("  %-32s %u -> %u", name ? name : s.key, before, At<UInt32>(setting, ini::kValue));
-			}
+			else Log("  %-32s %u -> %u",name ? name : s.key,before,after);
 		}
 	}
 
@@ -409,6 +439,8 @@ namespace
 		}
 		__except (EXCEPTION_EXECUTE_HANDLER)
 		{
+			static bool warned = false;
+			if (!warned) { warned = true; Log("ERREUR : lecture de l'horloge moteur impossible, reactions suspendues"); }
 			g_clock.Advance(0.f, true);
 		}
 	}
@@ -774,6 +806,7 @@ namespace
 		// muscles d'articulation le ramenent (methode de Skyrim Delirium : la pose animee du PNJ est tenue)
 		bool hasPose;
 		int poseCount;
+		UInt32 poseSignature;
 		M3 pose[kMaxBodies];
 		// equilibre des humains : mesures prises debout, au debut de l'agonie (h0 = 0 : pas de modele de jambes)
 		float h0;          // hauteur du bassin au-dessus des pieds
@@ -803,6 +836,20 @@ namespace
 
 	void ClearMuscles() { memset(g_muscles, 0, sizeof(g_muscles)); }
 
+	// Ne reutilise pas les rotations capturees si l'arbre des os a change (meme nombre, autre ordre).
+	UInt32 BodySignature(const Body* b, int n)
+	{
+		UInt32 hash = 2166136261u;
+		for (int k=0;k<n;++k)
+		{
+			hash = (hash ^ UInt32(b[k].parent+1))*16777619u;
+			if (b[k].name)
+				for (const unsigned char* p=(const unsigned char*)b[k].name; *p; ++p) hash=(hash^*p)*16777619u;
+			hash = (hash ^ 255u)*16777619u;
+		}
+		return hash;
+	}
+
 	// Photographie la pose du corps (celle que l'animation lui donnait au moment ou le ragdoll de mort demarre),
 	// et pour un humain debout les mesures de son equilibre. Renvoie false s'il n'est pas debout (assis, couche,
 	// deja a terre) : pas d'agonie debout.
@@ -813,6 +860,7 @@ namespace
 		for (int k = 0; k < n; ++k)
 			m.pose[k] = b[k].parent >= 0 ? Mul(Tr(RotOf(b[b[k].parent].rb)), RotOf(b[k].rb)) : RotOf(b[k].rb);
 		m.poseCount = n;
+		m.poseSignature = BodySignature(b,n);
 		m.hasPose = n > 1;
 		m.h0 = 0.f;
 		if (!IsHumanoid(b, n)) return m.hasPose; // creature : modele simple, sans pas
@@ -891,7 +939,7 @@ namespace
 		if (slot->liveBalance && slot->duration < slot->death.upTime + 0.35f) slot->duration = slot->death.upTime + 0.35f;
 		if (g_cfg.verbose)
 			Log("Muscles de %08X : debut (%s%s%s%s%s%s%s%s), %.1f s", slot->refID, dying ? "mort" : "chute",
-				ds.balance ? ", agonie debout" : "", ds.writhe ? ", se tord au sol" : "",
+				ds.balance ? (dying ? ", agonie debout" : ", equilibre vivant") : "", ds.writhe ? ", se tord au sol" : "",
 				ds.grab ? ", main sur la plaie : " : "", ds.grab ? ds.wound : "",
 				ds.element ? ", " : "", ElementName(ds.element), ds.explosion ? ", projete" : "", duration);
 	}
@@ -951,6 +999,26 @@ namespace
 		closest = {a.x + ab.x * t, a.y + ab.y * t, a.z};
 		V3 d = {p.x - closest.x, p.y - closest.y, 0.f};
 		return Len(d);
+	}
+
+	// Un pied en l'air ne fait pas partie de la zone d'appui. Si un seul pied porte,
+	// l'autre est le seul candidat pour le pas ; sans appui, pas de pas.
+	float SupportDistance(V3 cp, const V3* foot, const bool* grounded, V3& closest)
+	{
+		if (grounded[0] && grounded[1]) return DistToSegmentXY(cp,foot[0],foot[1],closest);
+		if (grounded[0]) return DistToSegmentXY(cp,foot[0],foot[0],closest);
+		if (grounded[1]) return DistToSegmentXY(cp,foot[1],foot[1],closest);
+		closest = cp;
+		return 0.f;
+	}
+	int SwingFoot(V3 cp, const V3* foot, const bool* grounded)
+	{
+		if (!grounded[0] && !grounded[1]) return -1;
+		if (!grounded[0]) return 0;
+		if (!grounded[1]) return 1;
+		V3 d0 = cp-foot[0], d1 = cp-foot[1];
+		d0.z=d1.z=0.f;
+		return Len(d0)>Len(d1) ? 0 : 1;
 	}
 
 	// rotation (axe x angle, radians) qui amene la direction a sur la direction b, limitee a maxAngle
@@ -1242,6 +1310,7 @@ namespace
 		// pieds d'appui : ceux qui ne font pas de pas et sont poses (sous le bassin, sans vitesse verticale)
 		V3 fp[2] = {BodyCenter(b[foot[0]].rb), BodyCenter(b[foot[1]].rb)};
 		V3 pel = BodyCenter(b[pelvis].rb);
+		if (m.stepFoot >= 0 && now >= m.stepEnd) { m.stepFoot = -1; m.lastStepEnd = now; }
 		bool grounded[2];
 		int ng = 0;
 		float base = 0.f, powerSum = 0.f;
@@ -1331,19 +1400,16 @@ namespace
 		float lead = g_cfg.stepLead * T0;
 		V3 cp = {com.x + comV.x * lead, com.y + comV.y * lead, 0.f};
 		float zone = g_cfg.stepZone * h0;
-		if (m.stepFoot >= 0 && now >= m.stepEnd) { m.stepFoot = -1; m.lastStepEnd = now; }
 		V3 closest;
-		float d = m.stepFoot >= 0 ? DistToSegmentXY(cp, fp[1 - m.stepFoot], fp[1 - m.stepFoot], closest)
-			: DistToSegmentXY(cp, fp[0], fp[1], closest);
+		float d = SupportDistance(cp,fp,grounded,closest);
 		V3 ed = {cp.x - closest.x, cp.y - closest.y, 0.f};
 		if (Len(ed) > 1e-4f) m.errDir = Norm(ed);
 		m.imbalance = Clamp((d - zone) / (0.5f * h0), 0.f, 1.f);
 
 		if (m.stepFoot < 0 && d > zone && vital > 0.15f && now - m.lastStepEnd > 60)
 		{
-			V3 d0 = {cp.x - fp[0].x, cp.y - fp[0].y, 0.f}, d1 = {cp.x - fp[1].x, cp.y - fp[1].y, 0.f};
-			int f = Len(d0) > Len(d1) ? 0 : 1; // le pied le plus loin de la ou il part fait le pas
-			if (grounded[1 - f])
+			int f = SwingFoot(cp,fp,grounded);
+			if (f >= 0 && grounded[1 - f])
 			{
 				V3 other = fp[1 - f];
 				// cible : le point de capture, un peu au-dela, en gardant ce pied de son cote
@@ -1657,7 +1723,7 @@ namespace
 		//    de l'agonie les genoux plient et il s'affaisse. La jambe qui fait un pas est relachee. Pendant la chute,
 		//    une petite part de la pose reste (fFallPose). Sinon : simple raideur (la rotation relative est freinee).
 		//    L'effort est partage entre les deux os selon leur inertie : rien ne tourne « tout seul ».
-		bool posing = m.hasPose && m.poseCount == n && !writhing && !flying && elem == kElem_None && g_cfg.pose;
+		bool posing = m.hasPose && m.poseCount == n && m.poseSignature == BodySignature(b,n) && !writhing && !flying && elem == kElem_None && g_cfg.pose;
 		float poseScale = upright ? 0.25f + 0.75f * vital : (m.dying ? g_cfg.fallPose * strength : 0.f);
 		// il regarde celui qui lui tire dessus (pas apres une balle dans la tete)
 		int headIdx = -1;
@@ -1819,7 +1885,7 @@ namespace
 		void* ref;         // compare a la table des formes avant chaque usage
 		char bone[32];
 		V3 J;              // impulsion, unites Havok
-		V3 offset;         // point d'impact - centre de l'os au moment du coup
+		V3 offset;         // point d'impact dans le repere LOCAL de l'os au moment du coup
 		V3 carry;          // vitesse de course a ajouter a tous les corps (unites Havok/s)
 		const char* what;  // "Mort" ou "Chute", pour le journal
 		DWORD start;       // ReactionNow
@@ -1895,7 +1961,7 @@ namespace
 			if (i >= 0 && hk::IsDynamic(At<UInt8>(b[i].rb, hk::kMotionType)))
 			{
 				int carried = AddVelocityToAll(b, n, p.carry);
-				int pushed = PushBodyAndNeighbours(b, n, i, p.J, BodyCenter(b[i].rb) + p.offset);
+				int pushed = PushBodyAndNeighbours(b, n, i, p.J, BodyCenter(b[i].rb) + ToWorld(b[i].rb,p.offset));
 				StartMuscles(p.ref, death, p.carry + Norm(p.J), &p.death);
 				if (g_cfg.verbose)
 					Log("%s de %08X : poussee %.1f sur %s appliquee apres %lu ms, %d corps pousses, elan %.2f sur %d corps",
@@ -1924,6 +1990,7 @@ namespace
 		DWORD shockUntil;  // electrocute jusqu'a
 		DWORD nextFlail;
 		DWORD deathTick;   // premiere fois qu'on l'a vu mort : un coup bien apres = tir sur un cadavre
+		void* ref;
 	};
 	constexpr int kMaxStates = 32;
 	ActorState g_states[kMaxStates] = {};
@@ -1934,11 +2001,12 @@ namespace
 		ActorState* oldest = &g_states[0];
 		for (ActorState& s : g_states)
 		{
-			if (s.refID == id) return s;
+			if (s.refID == id && s.ref == ref) return s;
+			if (s.refID == id) s = ActorState{};
 			if (!s.refID) oldest = &s;
 			else if (oldest->refID && s.lastHit < oldest->lastHit) oldest = &s;
 		}
-		*oldest = {id, 0.f, ReactionNow(), 0, 0, 0, 0, 0};
+		*oldest = {id, 0.f, ReactionNow(), 0, 0, 0, 0, 0, ref};
 		return *oldest;
 	}
 
@@ -2219,7 +2287,7 @@ namespace
 			V3 srcGame = srcRef ? Load3(srcRef, refr::kPos) : (p - dir) * 7.f;
 			KnockDown(target, srcGame, g_cfg.knockForce * scale * size * (explosion ? g_cfg.explosionKnockMult : 1.f));
 			// le ragdoll commence une image plus tard : poussee au point touche et elan, des qu'il est dynamique
-			QueuePush(target, "Chute", b[i].name, dir * (push * g_cfg.knockLocalShare), p - BodyCenter(b[i].rb), carry, &ds);
+			QueuePush(target, "Chute", b[i].name, dir * (push * g_cfg.knockLocalShare), ToLocal(b[i].rb,p - BodyCenter(b[i].rb)), carry, &ds);
 			st.charge = 0.f;
 			reaction = explosion ? "tombe, projete" : "tombe";
 		}
@@ -2250,7 +2318,7 @@ namespace
 		if (!corpse && g_cfg.deferFatal && !pushed)
 		{
 			// gardee jusqu'au ragdoll de mort ; sans effet si le PNJ est encore vivant a ce moment-la
-			QueuePush(target, "Mort", b[i].name, dir * deathPush, p - BodyCenter(b[i].rb), deathCarry, &ds);
+			QueuePush(target, "Mort", b[i].name, dir * deathPush, ToLocal(b[i].rb,p - BodyCenter(b[i].rb)), deathCarry, &ds);
 			deferred = fatal;
 		}
 		if (g_cfg.verbose)
@@ -2274,7 +2342,8 @@ namespace
 			bool burning = s.burnUntil > now, shocked = s.shockUntil > now;
 			if (!s.refID || (!burning && !shocked)) continue;
 			void* ref = forms::LookupByID(s.refID);
-			if (!ref || !IsActor(ref) || IsDead(ref) || KnockedState(ref) != 0) continue;
+			if (!ref || ref != s.ref) { s = ActorState{}; continue; }
+			if (!IsActor(ref) || IsDead(ref) || KnockedState(ref) != 0) continue;
 			Body b[kMaxBodies];
 			int n = CollectBodies(ref, b);
 			if (burning && now >= s.nextFlail)
@@ -2308,14 +2377,14 @@ namespace
 	void OnHit(void* /*thisObj*/, void* parameters)
 	{
 		if (!g_cfg.enabled || !parameters) return;
-		void** args = (void**)parameters;
-		void* a0 = args[0];
-		void* a1 = args[1];
-		// xNVSE passe (victime, attaquant) ; on verifie avec les donnees de coup plutot que de le supposer.
-		void* target = a0;
-		void* attacker = a1;
 		__try
 		{
+			void** args = (void**)parameters;
+			void* a0 = args[0];
+			void* a1 = args[1];
+			// xNVSE passe (victime, attaquant) ; on verifie avec les donnees de coup.
+			void* target = a0;
+			void* attacker = a1;
 			if (!IsActor(target) || (IsActor(a1) && HitDataOf(a1) && At<void*>(HitDataOf(a1), hit::kTarget) == a1
 				&& !(HitDataOf(a0) && At<void*>(HitDataOf(a0), hit::kTarget) == a0)))
 			{

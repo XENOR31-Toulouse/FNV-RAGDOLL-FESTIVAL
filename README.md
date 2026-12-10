@@ -6,6 +6,8 @@ Plugin xNVSE pour Fallout New Vegas : les PNJ **vivants** réagissent physiqueme
 
 ## Nouveautés 0.12.0-alpha
 
+- [Protocole de validation en jeu](docs/validation-v012.md). Zone d'appui calculée uniquement sur les pieds posés, signature de squelette, impact différé dans le repère local de l'os et restauration des réglages natifs lorsque le mod est désactivé. Compilation et tests automatisés sous Windows x86 via GitHub Actions.
+
 - Horloge basée sur le delta moteur et le multiplicateur VATS utilisés par xNVSE, pause/console suspendues, delta plafonné à 50 ms. Cela reste un callback de boucle de jeu : **pas encore un hook Havok par sous-pas**.
 - Couples articulaires avec tenseurs d'inertie monde et impulsions opposées, correction du demi-tour, limites d'impulsion proportionnelles au temps, état nettoyé au chargement/désactivation.
 - `[General] bLivingBalance=1` (par défaut 0, exige `bLivingReactions=1`) : une courte tentative de maintien de l'équilibre si le ragdoll d'un humain vivant est déjà dynamique, sans forcer le changement de motion type, ni empêcher le jeu de reprendre ses animations.

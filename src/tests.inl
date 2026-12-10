@@ -309,6 +309,32 @@ int main()
 		Check(!BraceTarget({0,0,0},{1.2f,0,0},1.f,target),"appui : surface hors portee",0.f);
 	}
 
+	// 16. zone d'appui : un pied en l'air ne masque pas un desequilibre.
+	{
+		V3 feet[2]={{0,0,0},{6,0,1}}, cp={5,0,0}, closest={};
+		bool ground[2]={true,false};
+		Check(fabsf(SupportDistance(cp,feet,ground,closest)-5.f)<1e-4f,"appui : pied en l'air ignore",closest.x);
+		Check(SwingFoot(cp,feet,ground)==1,"pas : ne leve pas le seul pied d'appui",float(SwingFoot(cp,feet,ground)));
+		ground[0]=false;
+		Check(SwingFoot(cp,feet,ground)==-1,"pas : aucun appui",float(SwingFoot(cp,feet,ground)));
+	}
+	// 17. restaurer les valeurs natives sans ecraser les autres mods.
+	{
+		SettingOverride s;
+		Check(s.Set(10,20)==20 && s.Restore(20)==10,"reglage : restauration de la valeur initiale",10.f);
+		s.Set(10,20);
+		Check(s.Restore(30)==30,"reglage : valeur externe preservee",30.f);
+		s.Set(10,20); s.Set(30,40);
+		Check(s.Restore(40)==30,"reglage : derniere valeur externe restauree",30.f);
+	}
+	// 18. signature de pose : la meme quantite d'os ne suffit pas.
+	{
+		Dummy d;
+		UInt32 first=BodySignature(d.b,6);
+		d.b[2].name="Other bone";
+		Check(first!=BodySignature(d.b,6),"pose : changement du squelette detecte",1.f);
+	}
+
 	// Pour information (pas un test) : ce qu'il fait selon la force de la poussee, sur 5 secondes
 	printf("\nPoussee (x h0/T0)  ->  resultat sur 5 s\n");
 	for (float push : {0.1f, 0.2f, 0.4f, 0.6f, 0.9f, 1.3f, 1.8f})
