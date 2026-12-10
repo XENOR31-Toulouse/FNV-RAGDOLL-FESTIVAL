@@ -7,7 +7,7 @@ Plugin xNVSE pour Fallout New Vegas : les PNJ **vivants** réagissent physiqueme
 ## Nouveautés 0.23.0-alpha
 
 - Transfert progressif de charge selon la position du centre de masse et la capacité des jambes. Un pied sans appui perd immédiatement sa charge ; le calcul des impulsions opposées reste conservatif.
-- Choix du pied de récupération selon sa force, celle de l'appui restant, la charge et la direction du déséquilibre. Pas latéraux et croisements limités, avec un arc de contournement approximatif hors TerrainAware. Aucun balayage du volume de la jambe ; le mode TerrainAware conserve ses trajectoires précédemment vérifiées par rayons.
+- Choix du pied de récupération selon sa force, celle de l'appui restant, la charge et la direction du déséquilibre. Pas latéraux et croisements limités, avec un arc de contournement approximatif hors TerrainAware. Aucun balayage du volume de la jambe ; le mode TerrainAware interdit le croisement et conserve ses trajectoires précédemment vérifiées par rayons.
 - Fatigue locale par articulation, dépendant de l'écart de pose et de la vitesse angulaire relative. Elle affaiblit progressivement le maintien, les membres et le tronc, sans remplacer la durée de mort réglée dans le MCM.
 - Le tronc perd progressivement son autorité de redressement et s'incline selon l'asymétrie des jambes.
 

@@ -1882,7 +1882,7 @@ namespace
 	}
 	// Un pas peut franchir legerement l'axe du pied porteur si le point de capture
 	// le justifie. Un arc avant/arriere contourne le pied, sans pretendre a un sweep.
-	V3 AdaptiveLanding(V3 cp,V3 other,V3 right,V3 err,int s,float h,float width,float zone,V3& arc)
+	V3 AdaptiveLanding(V3 cp,V3 other,V3 right,V3 err,int s,float h,float width,float zone,V3& arc,bool allowCross=true)
 	{
 		arc={};
 		if(!(h>0.f)) return other;
@@ -1894,7 +1894,7 @@ namespace
 			float sign=s?1.f:-1.f;
 			float lateral=Dot(d,right)*sign;
 			float separation=Clamp(width*0.45f,0.06f*h,0.17f*h);
-			if(lateral>=-0.20f*h)
+			if(!allowCross||lateral>=-0.20f*h)
 			{
 				d=d+right*((fmaxf(separation,lateral)-lateral)*sign);
 			}
@@ -1932,7 +1932,7 @@ namespace
 			float work=Unit(0.18f+0.18f*speed*t0);
 			if(m.hasPose&&m.poseCount==n&&m.poseSignature==signature)
 			{
-				float error=Len(RotVec(Mul(Mul(RotOf(b[p].rb),m.pose[k]),Tr(RotOf(b[k].rb))))));
+				float error=Len(RotVec(Mul(Mul(RotOf(b[p].rb),m.pose[k]),Tr(RotOf(b[k].rb)))));
 				if(std::isfinite(error)) work=Unit(work+0.32f*error);
 			}
 			m.jointFatigue[k]=AccumulateFatigue(m.jointFatigue[k],work,dt,t0);
@@ -2134,14 +2134,15 @@ namespace
 				if (Len(reach) > maxStep) reach = Norm(reach) * maxStep;
 				V3 landing = {other.x + reach.x, other.y + reach.y, other.z};
 				m.stepArc={};
-				if(adaptive) landing=AdaptiveLanding(cp,other,right,m.errDir,f,h0,m.stanceWidth,zone,m.stepArc);
+				if(adaptive) landing=AdaptiveLanding(cp,other,right,m.errDir,f,h0,m.stanceWidth,zone,m.stepArc,!g_cfg.terrainAware);
 				bool validLanding = true;
 				m.adaptiveLift=g_cfg.stepLift*h0;
 				if(g_cfg.terrainAware)
 				{
 					V3 desired=landing;
 					validLanding=PlanLanding(b,n,b[foot[1-f]].rb,other,fp[f],desired,h0,landing,m.adaptiveLift);
-					m.stepArc={}; // le rayon de PlanLanding ne valide pas une trajectoire courbe
+					m.stepArc={}; // pas de trajectoire croisee en mode terrain
+					if(adaptive&&Len(right)>0.5f&&Dot(landing-other,right)*(f?1.f:-1.f)<0.02f*h0) validLanding=false;
 					if(!validLanding) m.nextStepProbe=now+120;
 				}
 				if (validLanding)
@@ -3105,8 +3106,8 @@ namespace
 					V3 fwd = MulV(Mul(RotOf(cp), m.pose[k]), m.headFwd);        // ou la tete regarde dans la pose
 					extra = TurnTo(fwd, lookDir, 1.0f) * g_cfg.headLook;        // au plus ~60 degres vers le tireur
 				}
-				JointMuscle(ck, cp, m.pose[k], extra, g_cfg.poseStrength * mul * poseScale, g_cfg.poseDamping * poseScale,
-					g_cfg.poseMaxDv, dt);
+				JointMuscle(ck, cp, m.pose[k], extra, g_cfg.poseStrength * mul * poseScale, g_cfg.poseDamping*poseScale*(fatigueActive?FatigueAvailability(m.jointFatigue[k]):1.f),
+					g_cfg.poseMaxDv,dt);
 			}
 			else
 			{

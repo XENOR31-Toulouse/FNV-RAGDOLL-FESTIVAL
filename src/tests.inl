@@ -638,6 +638,8 @@ int main()
 		Check(a.x<feet[1].x&&Len(arc)<1e-5f,"pas adaptatif : separation normale",a.x);
 		V3 cross=AdaptiveLanding({6,0,0},feet[1],right,{1,0,0},0,10.f,2.f,1.f,arc);
 		Check(cross.x>feet[1].x&&cross.x-feet[1].x<=2.5001f&&Len(arc)>0.f,"pas adaptatif : croisement limite et arc",cross.x);
+		V3 uncross=AdaptiveLanding({6,0,0},feet[1],right,{1,0,0},0,10.f,2.f,1.f,arc,false);
+		Check(uncross.x<feet[1].x&&Len(arc)<1e-5f,"pas adaptatif : croisement interdit en mode terrain",uncross.x);
 		V3 farTarget=AdaptiveLanding({0,100,0},feet[0],right,{0,1,0},1,10.f,2.f,1.f,arc);
 		Check(Len(farTarget-feet[0])<=9.0001f,"pas adaptatif : longueur bornee",Len(farTarget-feet[0]));
 	}
@@ -660,6 +662,9 @@ int main()
 		V3 p={};for(int k=0;k<6;++k)p=p+Load3(d.body[k].mem,hk::kLinVelocity)*MassOf(d.body[k].mem);
 		Check(ok&&d.m.loadShare[1]>d.m.loadShare[0],"equilibre adaptatif : jambe saine porte davantage",d.m.loadShare[1]);
 		Check(Len(p)<1e-3f,"equilibre adaptatif : impulsion lineaire conservee",Len(p));
+		Dummy healthy;healthy.m.dying=true;healthy.m.death.motion=DeathMotion{};
+		bool stays=true;for(int i=0;i<120&&stays;++i) stays=healthy.Step(i*dt,dt,1.f,why);
+		Check(stays&&healthy.m.steps==0&&fabsf(healthy.Height()-10.f)<0.35f,"equilibre adaptatif : maintien symetrique sans pas",healthy.Height());
 	}
 
 	// Pour information (pas un test) : ce qu'il fait selon la force de la poussee, sur 5 secondes
