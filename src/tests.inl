@@ -501,6 +501,56 @@ int main()
 		Check(Len(Load3(d.body[0].mem,hk::kLinVelocity))==0.f&&Len(Load3(d.body[1].mem,hk::kLinVelocity))==0.f,"muscle : refuse un appui anime",0.f);
 	}
 
+	// 34. reflexes directionnels : avant, arriere, lateral, chute verticale et portee.
+	{
+		FallFrame frame=MakeFallFrame({0,0,0},{0,0,1},{-0.5f,0,1},{0.5f,0,1},{0,1,0});
+		Check(frame.valid&&frame.forward.y>0.99f&&frame.right.x>0.99f,"reflexe : repere anatomique",frame.forward.y);
+		V3 sh={0.5f,0,1},head={0,0,1.5f};
+		V3 front=DirectionalGuard(sh,head,frame,{0,1,0},1,1.f,0.f);
+		V3 back=DirectionalGuard(sh,head,frame,{0,-1,0},1,1.f,0.f);
+		Check(front.y>0.4f&&front.z<sh.z,"reflexe : chute avant, bras vers le sol",front.y);
+		Check(back.z>front.z&&Len(back-head)<Len(front-head),"reflexe : chute arriere, protection tete",back.z);
+		V3 nearGuard=DirectionalGuard(sh,head,frame,{1,0,0},1,1.f,0.f);
+		V3 farGuard=DirectionalGuard(sh,head,frame,{-1,0,0},1,1.f,0.f);
+		Check(nearGuard.x>farGuard.x&&nearGuard.z<farGuard.z,"reflexe : lateral, bras proche different",nearGuard.x);
+		Check(Len(nearGuard-sh)<=0.951f&&Len(back-sh)<=0.951f,"reflexe : portee bornee",Len(nearGuard-sh));
+		Check(Len(FallDirection({0,0,-5},{0,0,0},{1,0,0},10.f))==0.f,"reflexe : chute verticale",0.f);
+		V3 goal={1,0,0},initial={0,0,0};
+		V3 a=SmoothGuard(initial,goal,0.02f,0.f),b=SmoothGuard(SmoothGuard(initial,goal,0.01f,0.f),goal,0.01f,0.f);
+		Check(Len(a-b)<1e-5f&&a.x>0.f&&a.x<1.f,"reflexe : transition exponentielle",a.x);
+	}
+	// 35. inference de choc : pas de reflexe en chute libre, mais deceleration nette.
+	{
+		FallReflex r={};
+		r.Observe({4,0,0},10.f,{0,0,-9.8f},1.f,0.02f,true);
+		r.Observe({4,0,-0.196f},10.f,{0,0,-9.8f},1.f,0.02f,true);
+		Check(r.pulse==0.f,"choc : gravite seule ignoree",r.pulse);
+		r.Observe({-1,0,-0.392f},10.f,{0,0,-9.8f},1.f,0.02f,true);
+		Check(r.pulse>0.f&&r.approach.x>0.9f,"choc : rebond redirige la protection",r.pulse);
+		float before=r.pulse;
+		r.Observe({-1,0,-0.588f},10.f,{0,0,-9.8f},1.f,0.02f,true);
+		Check(r.pulse<before,"choc : reflexe decroissant",r.pulse);
+		r.Observe({-1,0,0},10.f,{0,0,-9.8f},1.f,0.02f,false);
+		Check(r.pulse==0.f,"choc : pas de reflexe debout",0.f);
+		r=FallReflex{};
+		r.Observe({4,0,0},10.f,{0,0,-9.8f},1.f,0.02f,true);
+		r.Observe({-1,0,0},20.f,{0,0,-9.8f},1.f,0.02f,true);
+		Check(r.pulse==0.f,"choc : changement de masse ignore",0.f);
+	}
+	// 36. coude/genou : longueur des deux segments et cote de flexion preserves.
+	{
+		V3 target={};
+		bool ok=BendTarget({0,0,0},{0.5f,0.86f,0},{1,0,0},{0,1,0},1.f,1.f,target);
+		Check(ok&&fabsf(Len(target)-1.f)<1e-4f&&fabsf(Len(target-V3{1,0,0})-1.f)<1e-4f,"membre : deux longueurs respectees",target.y);
+		ok=BendTarget({0,0,0},{0.5f,-0.86f,0},{1,0,0},{0,1,0},1.f,1.f,target);
+		Check(ok&&target.y<0.f,"membre : pas de retournement brutal",target.y);
+		Check(!BendTarget({0,0,0},{1,0,0},{4,0,0},{0,1,0},1.f,1.f,target),"membre : extension impossible refusee",0.f);
+		Dummy d; V3 v; float mass;
+		AddLinVel(d.body[0].mem,{2,0,0});
+		bool sampled=CenterVelocity(d.b,6,v,mass);
+		Check(sampled&&fabsf(v.x*mass-30.f)<1e-4f,"choc : vitesse ponderee par masse",v.x);
+	}
+
 	// Pour information (pas un test) : ce qu'il fait selon la force de la poussee, sur 5 secondes
 	printf("\nPoussee (x h0/T0)  ->  resultat sur 5 s\n");
 	for (float push : {0.1f, 0.2f, 0.4f, 0.6f, 0.9f, 1.3f, 1.8f})
