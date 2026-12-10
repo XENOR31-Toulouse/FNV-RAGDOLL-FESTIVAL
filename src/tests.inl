@@ -510,10 +510,10 @@ int main()
 		V3 back=DirectionalGuard(sh,head,frame,{0,-1,0},1,1.f,0.f);
 		Check(front.y>0.4f&&front.z<sh.z,"reflexe : chute avant, bras vers le sol",front.y);
 		Check(back.z>front.z&&Len(back-head)<Len(front-head),"reflexe : chute arriere, protection tete",back.z);
-		V3 near=DirectionalGuard(sh,head,frame,{1,0,0},1,1.f,0.f);
-		V3 far=DirectionalGuard(sh,head,frame,{-1,0,0},1,1.f,0.f);
-		Check(near.x>far.x&&near.z<far.z,"reflexe : lateral, bras proche different",near.x);
-		Check(Len(near-sh)<=0.951f&&Len(back-sh)<=0.951f,"reflexe : portee bornee",Len(near-sh));
+		V3 nearGuard=DirectionalGuard(sh,head,frame,{1,0,0},1,1.f,0.f);
+		V3 farGuard=DirectionalGuard(sh,head,frame,{-1,0,0},1,1.f,0.f);
+		Check(nearGuard.x>farGuard.x&&nearGuard.z<farGuard.z,"reflexe : lateral, bras proche different",nearGuard.x);
+		Check(Len(nearGuard-sh)<=0.951f&&Len(back-sh)<=0.951f,"reflexe : portee bornee",Len(nearGuard-sh));
 		Check(Len(FallDirection({0,0,-5},{0,0,0},{1,0,0},10.f))==0.f,"reflexe : chute verticale",0.f);
 		V3 goal={1,0,0},initial={0,0,0};
 		V3 a=SmoothGuard(initial,goal,0.02f,0.f),b=SmoothGuard(SmoothGuard(initial,goal,0.01f,0.f),goal,0.01f,0.f);

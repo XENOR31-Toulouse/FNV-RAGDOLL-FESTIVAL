@@ -2356,10 +2356,10 @@ namespace
 		if(!frame.valid||!(reach>0.f)||!Finite(shoulder)||!Finite(head)) return shoulder;
 		direction=Norm(Flat(direction));
 		float front=Unit(Dot(direction,frame.forward)),back=Unit(-Dot(direction,frame.forward));
-		float near=Unit(Dot(direction,out)),far=Unit(-Dot(direction,out));
-		float guardWeight=Unit(0.88f*back+0.82f*far);
+		float nearWeight=Unit(Dot(direction,out)),farWeight=Unit(-Dot(direction,out));
+		float guardWeight=Unit(0.88f*back+0.82f*farWeight);
 		V3 guard=LimitOffset(head-shoulder+out*(0.14f*reach),0.84f*reach);
-		V3 brace=(direction*(0.42f+0.20f*front+0.16f*near)+out*(0.26f+0.06f*near)+down*(0.62f-0.13f*back))*reach;
+		V3 brace=(direction*(0.42f+0.20f*front+0.16f*nearWeight)+out*(0.26f+0.06f*nearWeight)+down*(0.62f-0.13f*back))*reach;
 		brace=LimitOffset(brace,reach*0.94f);
 		V3 offset=brace*(1.f-guardWeight)+guard*guardWeight;
 		// Apres un choc, rapprocher les mains de leur cible sans verrouiller le bras.
@@ -2940,10 +2940,10 @@ namespace
 				if (now >= m.braceCheck[s])
 				{
 					m.braceCheck[s] = now + 100;
-					V3 direction = Norm(target - sh);
+					V3 rayDirection = Norm(target - sh);
 					V3 hit;
 					m.braceObject[s]=nullptr;
-					m.braceValid[s] = RaycastEnvironment(b,n,b[hand].rb,sh,sh+direction*m.reach,hit,&m.braceObject[s])
+					m.braceValid[s] = RaycastEnvironment(b,n,b[hand].rb,sh,sh+rayDirection*m.reach,hit,&m.braceObject[s])
 						&& BraceTarget(sh,hit,m.reach,m.braceTarget[s]);
 				}
 				if (g_cfg.gripEnvironment && UpdateGrip(m,b,n,hand,s,sh,dt,now)) continue;
