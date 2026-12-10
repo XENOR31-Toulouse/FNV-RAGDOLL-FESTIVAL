@@ -760,6 +760,40 @@ int main()
 		Check(fabsf(Load3(f[0].mem,hk::kLinVelocity).z+10.f)<1e-5f,"creature : aucune annulation de la gravite",Load3(f[0].mem,hk::kLinVelocity).z);
 	}
 
+	// 53. rayons : un resultat inconnu ou un obstacle filtre n'est pas une trajectoire libre.
+	{
+		Check(ClassifyRayFraction(1.f,false)==RayState::Clear,"terrain : aucun impact signale",1.f);
+		Check(ClassifyRayFraction(0.5f,false)==RayState::Obstacle,"terrain : impact sans objet identifiable bloque",0.f);
+		Check(ClassifyRayFraction(0.5f,true)==RayState::Surface,"terrain : resultat a verifier",0.5f);
+		Check(ClassifyRayFraction(-1.f,false)==RayState::Unavailable&&ClassifyRayFraction(1.f,true)==RayState::Unavailable,"terrain : resultat incoherent refuse",0.f);
+	}
+	// 54. planification complete avec faux rayons : premiere cible bloquee, alternative praticable.
+	{
+		Dummy d;V3 landing={};float lift=0.f;
+		V3 other={0,0,0.5f},start={-2,0,0.5f},desired={6,0,0.5f};
+		g_mockRay=[](V3 a,V3 b,V3& hit,UInt8**)->RayState
+		{
+			if(fabsf(a.x-b.x)+fabsf(a.y-b.y)<1e-5f) {hit={a.x,a.y,0.f};return RayState::Surface;}
+			return b.x>5.f?RayState::Obstacle:RayState::Clear;
+		};
+		bool ok=PlanLanding(d.b,6,d.body[4].mem,other,start,desired,10.f,landing,lift);
+		Check(ok&&landing.x<5.f&&landing.x>4.f&&lift>0.f,"terrain : pas alternatif si obstacle",landing.x);
+		g_mockRay=[](V3 a,V3 b,V3& hit,UInt8**)->RayState
+		{
+			if(fabsf(a.x-b.x)+fabsf(a.y-b.y)<1e-5f) {hit={a.x,a.y,0.f};return RayState::Surface;}
+			return RayState::Unavailable;
+		};
+		Check(!PlanLanding(d.b,6,d.body[4].mem,other,start,desired,10.f,landing,lift),"terrain : aucun pas si rayon indisponible",0.f);
+		g_mockRay=[](V3 a,V3 b,V3& hit,UInt8**)->RayState
+		{
+			if(fabsf(a.x-b.x)+fabsf(a.y-b.y)<1e-5f) {hit={a.x,a.y,a.x>2.f?6.f:0.f};return RayState::Surface;}
+			return RayState::Clear;
+		};
+		Check(!PlanLanding(d.b,6,d.body[4].mem,other,start,desired,10.f,landing,lift),"terrain : marche trop haute refusee",0.f);
+		g_mockRay=nullptr;
+		Check(!PlanLanding(d.b,6,d.body[4].mem,other,start,desired,10.f,landing,lift),"terrain : aucun monde de test",0.f);
+	}
+
 	// Pour information (pas un test) : ce qu'il fait selon la force de la poussee, sur 5 secondes
 	printf("\nPoussee (x h0/T0)  ->  resultat sur 5 s\n");
 	for (float push : {0.1f, 0.2f, 0.4f, 0.6f, 0.9f, 1.3f, 1.8f})

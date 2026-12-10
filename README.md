@@ -9,6 +9,7 @@ Plugin xNVSE pour Fallout New Vegas : les PNJ **vivants** réagissent physiqueme
 - Les créatures utilisent par défaut un profil de pattes, une estimation cinématique des appuis et des impulsions opposées entre le tronc et les membres porteurs. Le mode adaptatif ne réduit plus artificiellement la gravité des créatures sans réaction opposée. Les modèles sans pattes identifiées ou sans appuis estimés suffisants tombent normalement.
 - Le filtre de morphologie exclut les griffes issues de bras et évite de compter plusieurs doigts d'une même patte comme plusieurs appuis.
 - Conservation globale du moment linéaire et angulaire des actions musculaires étendue aux créatures entièrement dynamiques ; corrections vers les pattes porteuses lorsque celles-ci sont identifiées.
+- Le planificateur de pas expérimental distingue un rayon sans impact signalé d'un obstacle filtré ou d'une requête indisponible. Il refuse les trajectoires non vérifiées et essaie une cible alternative. Les rayons sont testés avec un monde simulé ; aucun nouveau hook natif.
 - Les appuis par défaut sont des estimations, non une preuve de contact ; `bContactSupport=1` avec `bTerrainAware=1` exige toujours les contacts natifs. Les anciennes réactions restent accessibles en désactivant bAdaptiveDeaths.
 
 ## Nouveautés 0.24.0-alpha

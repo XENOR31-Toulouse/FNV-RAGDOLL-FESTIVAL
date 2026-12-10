@@ -1709,52 +1709,66 @@ namespace
 		double ms=0.0, peak=0.0;
 		DWORD started=0;
 	} g_perf;
-	bool RaycastEnvironment(const Body* b, int n, UInt8* source, V3 a, V3 end, V3& hit, UInt8** hitBody = nullptr)
+	// Ne pas confondre absence de collision signalee, obstacle filtre et requete invalide.
+	// Seul Clear autorise la trajectoire horizontale du pas.
+	enum class RayState { Unavailable, Clear, Obstacle, Surface };
+	RayState ClassifyRayFraction(float fraction,bool hasBody)
 	{
+		if(!std::isfinite(fraction)||fraction<0.f||fraction>1.f) return RayState::Unavailable;
+		if(fraction==1.f) return hasBody?RayState::Unavailable:RayState::Clear;
+		return hasBody?RayState::Surface:RayState::Obstacle;
+	}
 #ifdef RR_TEST
-		(void)b; (void)n; (void)source; (void)a; (void)end; (void)hit; (void)hitBody;
-		return false; // aucun monde Havok dans le mannequin
+	using MockRay=RayState(*)(V3,V3,V3&,UInt8**);
+	MockRay g_mockRay=nullptr;
+#endif
+	RayState RaycastEnvironmentState(const Body* b,int n,UInt8* source,V3 a,V3 end,V3& hit,UInt8** hitBody=nullptr)
+	{
+		if(hitBody) *hitBody=nullptr;
+		if(!source||!Finite(a)||!Finite(end)||!std::isfinite(Len(end-a))||Len(end-a)<1e-5f) return RayState::Unavailable;
+#ifdef RR_TEST
+		(void)b;(void)n;
+		return g_mockRay?g_mockRay(a,end,hit,hitBody):RayState::Unavailable;
 #else
 		__try
 		{
-			void* tes = *(void**)terrain::kAddr_TES;
-			if (!tes || !At<void*>(source, hkworld::kWorldOfObject) || !std::isfinite(Len(end-a)) || Len(end-a) < 1e-5f) return false;
+			void* tes=*(void**)terrain::kAddr_TES;
+			if(!tes||!At<void*>(source,hkworld::kWorldOfObject)) return RayState::Unavailable;
 			if(g_cfg.performanceLog) ++g_perf.rays;
-			alignas(16) UInt8 ray[terrain::kRaySize] = {};
-			float* from = &At<float>(ray, terrain::kRayFrom);
-			float* to = &At<float>(ray, terrain::kRayTo);
-			from[0] = a.x; from[1] = a.y; from[2] = a.z;
-			to[0] = end.x; to[1] = end.y; to[2] = end.z;
-			At<UInt32>(ray, terrain::kRayFilter) =
-				(UInt32(At<UInt16>(source, hk::kGroup)) << 16) | terrain::kProjectileLayer;
-			At<float>(ray, terrain::kRayFraction) = 1.f;
-			At<UInt32>(ray, 0x44) = 0xFFFFFFFF;
-			At<UInt32>(ray, 0x50) = 0xFFFFFFFF;
-			((void*(__thiscall*)(void*, void*, UInt32))terrain::kAddr_CastRay)(tes, ray, 1);
-			float fraction = At<float>(ray, terrain::kRayFraction);
-			if (!(fraction >= 0.f && fraction < 1.f)) return false;
-			UInt8* cd = At<UInt8*>(ray, terrain::kRayCdBody);
-			if (!cd) return false;
-			for (int k = 0; k < 8; ++k)
+			alignas(16) UInt8 ray[terrain::kRaySize]={};
+			float* from=&At<float>(ray,terrain::kRayFrom),*to=&At<float>(ray,terrain::kRayTo);
+			from[0]=a.x;from[1]=a.y;from[2]=a.z;
+			to[0]=end.x;to[1]=end.y;to[2]=end.z;
+			At<UInt32>(ray,terrain::kRayFilter)=(UInt32(At<UInt16>(source,hk::kGroup))<<16)|terrain::kProjectileLayer;
+			At<float>(ray,terrain::kRayFraction)=1.f;
+			At<UInt32>(ray,0x44)=0xFFFFFFFF;At<UInt32>(ray,0x50)=0xFFFFFFFF;
+			((void*(__thiscall*)(void*,void*,UInt32))terrain::kAddr_CastRay)(tes,ray,1);
+			float fraction=At<float>(ray,terrain::kRayFraction);
+			UInt8* cd=At<UInt8*>(ray,terrain::kRayCdBody);
+			RayState result=ClassifyRayFraction(fraction,cd!=nullptr);
+			if(result!=RayState::Surface) return result;
+			for(int k=0;k<8;++k)
 			{
-				UInt8* parent = At<UInt8*>(cd, hk::kCdBodyParent);
-				if (!parent)
+				UInt8* parent=At<UInt8*>(cd,hk::kCdBodyParent);
+				if(!parent)
 				{
-					if (!IsSupportSurface(b, n, source, cd - hk::kCdBody)) return false;
-					hit = a + (end - a) * fraction;
-					if (!std::isfinite(Len(hit))) return false;
-					if (hitBody) *hitBody = cd - hk::kCdBody;
-					return true;
+					// Un acteur ou un objet inconnu n'est pas un appui, mais bloque tout de meme le passage.
+					if(!IsSupportSurface(b,n,source,cd-hk::kCdBody)) return RayState::Obstacle;
+					hit=a+(end-a)*fraction;
+					if(!Finite(hit)) return RayState::Unavailable;
+					if(hitBody) *hitBody=cd-hk::kCdBody;
+					return RayState::Surface;
 				}
-				cd = parent;
+				cd=parent;
 			}
-			return false;
+			return RayState::Obstacle;
 		}
-		__except (EXCEPTION_EXECUTE_HANDLER)
-		{
-			return false;
-		}
+		__except(EXCEPTION_EXECUTE_HANDLER) {return RayState::Unavailable;}
 #endif
+	}
+	bool RaycastEnvironment(const Body* b,int n,UInt8* source,V3 a,V3 end,V3& hit,UInt8** hitBody=nullptr)
+	{
+		return RaycastEnvironmentState(b,n,source,a,end,hit,hitBody)==RayState::Surface;
 	}
 
 	bool ProbeSurface(const Body* b, int n, UInt8* source, V3 p, float h0, float& z,UInt8** surface=nullptr)
@@ -1934,7 +1948,7 @@ namespace
 			float clearance=fmaxf(g_cfg.stepLift*h0,0.08f*h0+extra*0.35f);
 			float apex=fmaxf(p.z,start.z)+clearance;
 			V3 from={start.x,start.y,apex},to={p.x,p.y,apex},hit;
-			if(RaycastEnvironment(b,n,source,from,to,hit)) continue;
+			if(RaycastEnvironmentState(b,n,source,from,to,hit)!=RayState::Clear) continue;
 			landing=p; lift=clearance; return true;
 		}
 		return false;
