@@ -9,6 +9,8 @@ Plugin xNVSE pour Fallout New Vegas : les PNJ **vivants** réagissent physiqueme
 - Portée des membres : après projection conservatrice des impulsions et avant le plafond global, deux passes réduisent les variations de vitesse radiales qui aggraveraient une extension au-delà de la portée capturée (marge de 5 %). La correction centrale conserve les quantités de mouvement linéaire et angulaire ; elle ne supprime pas l'élan externe initial. Ce garde-fou est réservé aux humanoïdes entièrement dynamiques dont la géométrie est connue, et ne remplace ni les contraintes natives, ni une véritable limite de flexion articulaire.
 - Les longueurs sont remises à zéro lors d'une nouvelle capture ; leur signature est vérifiée même quand aucune pose n'est utilisée. Les anciennes observations sont invalidées lors d'un changement de squelette.
 
+- Coordination des contrôleurs : la pose mémorisée réduit aussi son amortissement quand un bras protège le corps, atteint une blessure ou participe à l'équilibre, ou quand une jambe effectue un pas. La jambe porteuse et le tronc conservent leur autorité.
+
 Aucun nouvel offset ni hook. La géométrie se fonde sur les centres de masse, et non sur les pivots réels.
 
 ## Nouveautés 0.30.0-alpha

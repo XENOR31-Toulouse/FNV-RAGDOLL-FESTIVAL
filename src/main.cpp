@@ -3228,6 +3228,27 @@ namespace
 		return Unit(value+(Unit(target)-value)*(1.f-expf(-fmaxf(0.f,rate*dt))));
 	}
 
+	// La pose et son amortissement doivent ceder ensemble au geste prioritaire.
+	// Ne pas garder un frein fort sur une articulation que l'autre controleur
+	// essaie de deplacer. Les valeurs sont des poids, pas des limites Havok.
+	struct JointAuthority {float spring,damping;};
+	JointAuthority PoseAuthority(bool arm,bool leg,float protection,bool stepping,float stepRelax,bool wound,float balance)
+	{
+		float p=Unit(protection),s=Unit(stepRelax),b=Unit(balance);
+		JointAuthority a={1.f,1.f};
+		if(arm)
+		{
+			a.spring*=1.f-0.8f*p;a.damping*=1.f-0.65f*p;
+			if(wound) {a.spring*=0.35f;a.damping*=0.50f;}
+			else {a.spring*=1.f-0.30f*b;a.damping*=1.f-0.25f*b;}
+		}
+		if(leg)
+		{
+			a.spring*=1.f-0.45f*p;a.damping*=1.f-0.35f*p;
+			if(stepping) {a.spring*=s;a.damping*=0.30f+0.70f*s;}
+		}
+		return a;
+	}
 	// Gestes residuels alternes : chaque membre a une fenetre d'effort et de repos.
 	// L'enveloppe s'annule aux transitions ; les cibles peuvent varier sans a-coup.
 	struct FloorDrive {float effort,variant,curl;};
@@ -3824,7 +3845,8 @@ namespace
 			else {m.headDriveLocal={};headIdx=-1;}
 		}
 		else m.headDriveLocal={};
-		bool flinch = now < m.flinchUntil;
+		int wound=m.death.grab?FindBody(b,n,m.death.wound):-1;
+		bool flinch=now<m.flinchUntil;
 		for (int k = 0; k < n; ++k)
 		{
 			int p = b[k].parent;
@@ -3843,10 +3865,17 @@ namespace
 				if (leg && upright) mul *= vital;                              // les jambes lachent en premier
 				if (leg && side >= 0) mul *= m.legPower[side];                 // jambe touchee
 				if (arm && side >= 0) mul *= m.armPower[side];                 // bras touche : il pend
-				if(adaptiveCoordination) mul*=arm?1.f-0.8f*m.protectionBlend:leg?1.f-0.45f*m.protectionBlend:1.f;
+				bool stepping=leg&&upright&&m.stepFoot>=0&&side==m.stepFoot;
+				JointAuthority authority={1.f,1.f};
+				if(adaptiveCoordination)
+				{
+					bool reachingWound=arm&&side>=0&&wound>=0&&side==m.death.grabHand&&g_cfg.grabPull>0.f;
+					authority=PoseAuthority(arm,leg,m.protectionBlend,stepping,g_cfg.stepLegRelax,reachingWound,
+						upright?m.imbalance:0.f);
+				}
+				else if(stepping) authority.spring=g_cfg.stepLegRelax;
+				mul*=authority.spring;
 				if(fatigueActive) mul*=FatigueAvailability(m.jointFatigue[k]);
-				if (leg && upright && m.stepFoot >= 0 && side == m.stepFoot)
-					mul *= g_cfg.stepLegRelax;                                 // la jambe qui fait le pas se laisse porter
 				if (flinch && !leg && !arm && !headPart) mul *= 0.15f;         // une balle dans le tronc : le dos se plie
 				V3 extra = {0, 0, 0};
 				if(adaptiveCoordination) extra=headDrive*HeadShare(k,headIdx,neckIdx);
@@ -3855,7 +3884,7 @@ namespace
 					V3 fwd = MulV(Mul(RotOf(cp), m.pose[k]), m.headFwd);        // ou la tete regarde dans la pose
 					extra = TurnTo(fwd, lookDir, 1.0f) * g_cfg.headLook;        // au plus ~60 degres vers le tireur
 				}
-				float damping=g_cfg.poseDamping*poseScale*(fatigueActive?FatigueAvailability(m.jointFatigue[k]):1.f);
+				float damping=g_cfg.poseDamping*poseScale*authority.damping*(fatigueActive?FatigueAvailability(m.jointFatigue[k]):1.f);
 				if(adaptiveCoordination&&headPart&&m.death.headWound) damping*=0.12f;
 				JointMuscle(ck,cp,m.pose[k],extra,g_cfg.poseStrength*mul*poseScale,damping,g_cfg.poseMaxDv,dt);
 			}
@@ -3924,7 +3953,6 @@ namespace
 			}
 		}
 		else m.guardInitialized[0]=m.guardInitialized[1]=false;
-		int wound = m.death.grab ? FindBody(b, n, m.death.wound) : -1;
 		for (int s = 0; s < 2 && !flying && elem != kElem_Shock; ++s)
 		{
 			int hand = FindBody(b, n, sides[s][0]);

@@ -1150,6 +1150,25 @@ int main()
 		Check(d.m.geometrySignature==0&&d.m.legRest[0]==0.f,"portee : mesures perimees effacees",0.f);
 	}
 
+	// 76. coordination : la pose memorisee libere aussi son amortissement.
+	{
+		JointAuthority a=PoseAuthority(true,false,0.f,false,1.f,false,0.f);
+		Check(a.spring==1.f&&a.damping==1.f,"coordination : pose libre conservee",a.damping);
+		JointAuthority guard=PoseAuthority(true,false,1.f,false,1.f,false,0.f);
+		Check(guard.spring<0.21f&&guard.damping>0.f&&guard.damping<0.36f,
+			"coordination : bras protecteur, ressort et frein reduits",guard.damping);
+		JointAuthority wound=PoseAuthority(true,false,0.f,false,1.f,true,1.f);
+		Check(fabsf(wound.spring-0.35f)<1e-6f&&fabsf(wound.damping-0.5f)<1e-6f,
+			"coordination : geste vers blessure prioritaire",wound.damping);
+		JointAuthority step=PoseAuthority(false,true,0.f,true,0.2f,false,0.f);
+		Check(fabsf(step.spring-0.2f)<1e-6f&&step.damping<0.5f&&step.damping>0.3f,
+			"coordination : jambe qui fait un pas liberee",step.damping);
+		JointAuthority support=PoseAuthority(false,true,0.f,false,0.2f,false,0.f);
+		Check(support.spring==1.f&&support.damping==1.f,"coordination : jambe porteuse non affaiblie",support.damping);
+		JointAuthority torso=PoseAuthority(false,false,1.f,true,0.f,true,1.f);
+		Check(torso.spring==1.f&&torso.damping==1.f,"coordination : tronc distinct des membres",torso.damping);
+	}
+
 	// Pour information (pas un test) : ce qu'il fait selon la force de la poussee, sur 5 secondes
 	printf("\nPoussee (x h0/T0)  ->  resultat sur 5 s\n");
 	for (float push : {0.1f, 0.2f, 0.4f, 0.6f, 0.9f, 1.3f, 1.8f})
