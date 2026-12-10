@@ -6,7 +6,7 @@ Plugin xNVSE pour Fallout New Vegas : les PNJ **vivants** réagissent physiqueme
 
 ## Nouveautés 0.30.0-alpha
 
-- Synchronisation : aucun rattrapage d'impulsion après un intervalle moteur ou PSI supérieur à 50 ms. Les observations cinématiques, pas et ancres de contact sont invalidés sans rallonger la réaction. Le mode PSI reste expérimental, et les durées restent basées sur l'horloge de réaction ; il ne s'agit pas d'un hook de sous-pas Havok.
+- Synchronisation : aucun rattrapage d'impulsion après un intervalle moteur supérieur à 75 ms ou PSI supérieur à 50 ms. Entre 50 et 75 ms en mode normal, les forces restent plafonnées à 50 ms mais les observations utilisent l'intervalle réel. Les observations cinématiques, pas et ancres de contact sont invalidés sans rallonger la réaction. Le mode PSI reste expérimental, et les durées restent basées sur l'horloge de réaction ; il ne s'agit pas d'un hook de sous-pas Havok.
 - Budget de huit prédictions d'impact facultatives par image (au plus seize rayons de prédiction), avec rotation de l'ordre des acteurs. Les rayons nécessaires pour confirmer les appuis ne sont pas soumis à ce budget.
 - bPerformanceLog affiche aussi les avances, attentes et recalages PSI, les images longues ignorées et les prédictions différées.
 - Mort électrique : oscillations intégrées de 4 à 6 Hz, phases propres aux articulations et couples opposés entre os dynamiques. La réaction vivante électrique optionnelle utilise aussi des impulsions intégrées. Les réglages de force restent utilisés, mais leur réponse effective change.

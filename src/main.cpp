@@ -452,13 +452,25 @@ namespace
 	struct ReactionClock
 	{
 		double ms = 10000.0; // 0 est reserve aux timers inactifs
-		float dt=0.f;
-		bool discontinuity=false;
+		float dt=0.f,observationDt=0.f;
+		bool discontinuity=false,resyncOnResume=false;
+		void SuspendUnknown()
+		{
+			dt=observationDt=0.f;discontinuity=false;resyncOnResume=true;
+		}
 		void Advance(float seconds,bool paused)
 		{
-			discontinuity=!paused&&std::isfinite(seconds)&&seconds>0.05001f;
-			dt=!paused&&std::isfinite(seconds)&&seconds>0.f?fminf(0.05f,seconds):0.f;
-			ms += double(dt) * 1000.0;
+			dt=observationDt=0.f;discontinuity=false;
+			if(paused) return;
+			if(!std::isfinite(seconds)||seconds<0.f) {SuspendUnknown();return;}
+			if(seconds==0.f) return;
+			// Les forces restent plafonnees a 50 ms, les mesures cinematiques
+			// utilisent le vrai intervalle jusqu'a 75 ms (environ 14 FPS).
+			discontinuity=resyncOnResume||seconds>0.07501f;
+			resyncOnResume=false;
+			observationDt=fminf(seconds,0.075f);
+			dt=fminf(0.05f,seconds);
+			ms+=double(dt)*1000.0;
 		}
 		DWORD Now() const { return static_cast<DWORD>(static_cast<std::uint64_t>(ms)); }
 	};
@@ -480,7 +492,7 @@ namespace
 		{
 			static bool warned = false;
 			if (!warned) { warned = true; Log("ERREUR : lecture de l'horloge moteur impossible, reactions suspendues"); }
-			g_clock.Advance(0.f, true);
+			g_clock.SuspendUnknown();
 		}
 	}
 
@@ -1037,7 +1049,7 @@ namespace
 		bool Observe(float vz,float gap,float below,float h,float g,float dt)
 		{
 			if(!std::isfinite(vz)||!std::isfinite(gap)||!std::isfinite(below)||!std::isfinite(h*g)||
-				!(h>0.f&&g>0.f&&dt>0.f&&dt<=0.05f))
+				!(h>0.f&&g>0.f&&dt>0.f&&dt<=0.08f))
 			{ *this=FootObservation{};return false; }
 			float speed=sqrtf(h*g);
 			bool falling=sampled&&vz-previousVz< -0.65f*g*dt;
@@ -2777,8 +2789,9 @@ namespace
 		if(inside) { nearest=p; return 0.f; }
 		return best;
 	}
-	bool CreatureContactSupport(MuscleTask& m,const Body* b,int n,int chest,float vital,float dt,bool* touched,bool requireNative=true,bool* selected=nullptr,UInt32 signature=0)
+	bool CreatureContactSupport(MuscleTask& m,const Body* b,int n,int chest,float vital,float dt,bool* touched,bool requireNative=true,bool* selected=nullptr,UInt32 signature=0,float observationDt=0.f)
 	{
+		if(!(observationDt>0.f)) observationDt=dt;
 		if(!signature) signature=BodySignature(b,n);
 		if(m.creatureFeetCount<2||m.creatureHeight<=0.f||!m.hasPose||m.poseCount!=n||m.poseSignature!=signature) return false;
 		if(m.creatureFeetCount>16||!Dyn(b,chest)||!(dt>0.f)) return false;
@@ -2798,7 +2811,7 @@ namespace
 				if(std::isfinite(z)) low=fminf(low,z);
 			}
 		}
-		if(!requireNative) m.creatureProbeTime+=dt;
+		if(!requireNative) m.creatureProbeTime+=observationDt;
 		for(int j=0;j<m.creatureFeetCount;++j)
 		{
 			int k=m.creatureFeet[j];
@@ -2807,7 +2820,7 @@ namespace
 			if(!Finite(p)) continue;
 			FloorSample floor={};
 			bool grounded=requireNative?(c.z-p.z>=0.20f*h&&ReadFloorSupport(b,n,b[k].rb,h,floor)):
-				m.creatureObservation[j].Observe(Load3(b[k].rb,hk::kLinVelocity).z,p.z-low,c.z-p.z,h,g,dt);
+				m.creatureObservation[j].Observe(Load3(b[k].rb,hk::kLinVelocity).z,p.z-low,c.z-p.z,h,g,observationDt);
 			if(!grounded) continue;
 			float mass=MassOf(b[k].rb);
 			if(!(mass>0.f)||!Finite(p)) continue;
@@ -3342,6 +3355,7 @@ namespace
 		}
 		else m.psi.initialized=false;
 
+		float observationDt=g_cfg.havokClock?dt:fmaxf(dt,g_clock.observationDt);
 		// force. Chute : pleine puis decroissante. Mort, en trois temps : debout (stand / stumble) a pleine force,
 		// chute ou les muscles lachent, puis au sol (writhe) avec une force faible qui s'eteint.
 		float t = age / fmaxf(0.001f,m.duration);
@@ -3353,7 +3367,7 @@ namespace
 		{
 			if(!(m.bodyScale>0.f)) CaptureLimbLengths(m,b,n);
 			if(CenterVelocity(b,n,observed,observedMass))
-				m.reflex.Observe(observed,observedMass,GravityOf(b[chest].rb),m.bodyScale,dt,age>=standT&&!m.floor.entered);
+				m.reflex.Observe(observed,observedMass,GravityOf(b[chest].rb),m.bodyScale,observationDt,age>=standT&&!m.floor.entered);
 			else m.reflex=FallReflex{};
 		}
 		else m.reflex=FallReflex{};
@@ -3386,7 +3400,7 @@ namespace
 			}
 			// Les contacts natifs ne sont lus que si le joueur active TerrainAware.
 			bool support=g_cfg.terrainAware&&(HasSupportContact(b,n,b[chest].rb)||(pelvis>=0&&HasSupportContact(b,n,b[pelvis].rb)));
-			floorActive=m.floor.Observe(dt,h,Len(GravityOf(b[chest].rb)),c.z-low,Len(v),
+			floorActive=m.floor.Observe(observationDt,h,Len(GravityOf(b[chest].rb)),c.z-low,Len(v),
 				Len(Load3(b[chest].rb,hk::kAngVelocity)),v.z,support,g_cfg.terrainAware);
 			if(!m.floor.entered)
 			{
@@ -3589,7 +3603,7 @@ namespace
 		}
 		else if(upright&&!humanoid&&((m.dying&&g_cfg.adaptiveDeaths)||(g_cfg.creatureSupport&&g_cfg.terrainAware)))
 		{
-			if(!CreatureContactSupport(m,b,n,chest,vital,dt,touched,g_cfg.creatureSupport&&g_cfg.terrainAware,creatureSupports,skeletonSignature))
+			if(!CreatureContactSupport(m,b,n,chest,vital,dt,touched,g_cfg.creatureSupport&&g_cfg.terrainAware,creatureSupports,skeletonSignature,observationDt))
 			{
 				if(m.dying) m.duration-=m.death.upTime-age;
 				m.death.upTime=age;upright=false;

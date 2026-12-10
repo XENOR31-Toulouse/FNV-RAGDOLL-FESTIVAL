@@ -1054,6 +1054,11 @@ int main()
 		Check(clock.discontinuity&&clock.dt==0.05f,"horloge : intervalle reel signale",clock.dt);
 		clock.Advance(0.016f,false);
 		Check(!clock.discontinuity,"horloge : reprise normale",clock.dt);
+		clock.Advance(0.065f,false);
+		Check(!clock.discontinuity&&clock.dt==0.05f&&fabsf(clock.observationDt-0.065f)<1e-6f,
+			"horloge : image lente, force plafonnee et mesure reelle",clock.observationDt);
+		clock.SuspendUnknown();clock.Advance(0.016f,false);
+		Check(clock.discontinuity,"horloge : reprise apres lecture inconnue",0.f);
 		clock.Advance(1.f,true);
 		Check(!clock.discontinuity&&clock.dt==0.f,"horloge : pause distincte du blocage",0.f);
 		PsiSample p={};int world=0;
