@@ -19,8 +19,8 @@
 
 namespace
 {
-	constexpr UInt32 kPluginVersion = 20;            // pour xNVSE : entier qui augmente a chaque version publiee
-	constexpr const char* kVersionName = "0.20.0-alpha"; // pour les joueurs : version du paquet
+	constexpr UInt32 kPluginVersion = 21;            // pour xNVSE : entier qui augmente a chaque version publiee
+	constexpr const char* kVersionName = "0.21.0-alpha"; // pour les joueurs : version du paquet
 	constexpr const char* kPluginName = "NVReactiveRagdoll";
 
 	PluginHandle g_handle = 0xFFFFFFFF;
@@ -963,6 +963,37 @@ namespace
 		return age-start<fminf(6.f,fmaxf(3.f,configured+1.5f));
 	}
 
+	// Un choc est infere de la variation de vitesse du centre de masse APRES retrait
+	// de la gravite. Aucun nouvel offset, aucun ajout d'impulsion. Un rebond peut
+	// orienter le reflexe, mais ne demontre ni le point de contact ni sa normale.
+	struct FallReflex
+	{
+		V3 previous, approach;
+		float mass, pulse, cooldown;
+		bool sampled;
+		void Observe(V3 v,float total,V3 gravity,float h,float dt,bool falling)
+		{
+			if(!Finite(v)||!Finite(gravity)||!(total>0.f&&h>0.f&&dt>0.f&&dt<=0.08f)||
+				!std::isfinite(total)||!std::isfinite(h))
+			{ *this=FallReflex{}; return; }
+			pulse=falling?fmaxf(0.f,pulse-dt/0.24f):0.f;
+			cooldown=fmaxf(0.f,cooldown-dt);
+			float scale=sqrtf(h*Len(gravity));
+			if(sampled&&fabsf(total-mass)<=0.02f*mass&&falling&&cooldown<=0.f&&scale>1e-4f)
+			{
+				V3 delta=v-previous-gravity*dt;
+				float change=Len(delta);
+				if(std::isfinite(change)&&change>0.18f*scale&&Len(previous)>0.25f*scale&&
+					Dot(previous,delta)<-0.18f*scale*change)
+				{
+					approach=Norm(delta)*-1.f;
+					pulse=Unit(0.35f+change/scale);
+					cooldown=0.12f;
+				}
+			}
+			previous=v; mass=total; sampled=true;
+		}
+	};
 	struct MuscleTask
 	{
 		UInt32 refID;    // 0 = case libre
@@ -1025,6 +1056,10 @@ namespace
 		float bodyScale;
 		float armReach[2],legRest[2];
 		FloorPhase floor;
+		FallReflex reflex;
+		float armSegments[2][2],legSegments[2][2];
+		V3 guardOffset[2];
+		bool guardInitialized[2];
 	};
 	constexpr int kMaxMuscles = 24;
 	SInt32 KnockedState(void* actorRef); // plus bas
@@ -1124,12 +1159,23 @@ namespace
 				V3 p=BodyCenter(b[shoulder].rb),q=BodyCenter(b[hand].rb);
 				float reach=elbow>=0?Len(p-BodyCenter(b[elbow].rb))+Len(q-BodyCenter(b[elbow].rb)):1.25f*Len(q-p);
 				if(std::isfinite(reach)&&reach>0.f) m.armReach[s]=reach;
+				if(elbow>=0)
+				{
+					float a=Len(p-BodyCenter(b[elbow].rb)),c=Len(q-BodyCenter(b[elbow].rb));
+					if(std::isfinite(a)&&std::isfinite(c)&&a>0.f&&c>0.f) {m.armSegments[s][0]=a;m.armSegments[s][1]=c;}
+				}
 			}
 			int knee=FindBody(b,n,leg[s][0]),foot=FindBody(b,n,leg[s][1]);
 			if(pelvis>=0&&knee>=0&&foot>=0)
 			{
 				float length=Len(BodyCenter(b[pelvis].rb)-BodyCenter(b[knee].rb))+Len(BodyCenter(b[knee].rb)-BodyCenter(b[foot].rb));
 				if(std::isfinite(length)&&length>0.f) m.legRest[s]=length;
+				int thigh=FindBody(b,n,s?"Bip01 R Thigh":"Bip01 L Thigh");
+				if(thigh>=0)
+				{
+					float a=Len(BodyCenter(b[thigh].rb)-BodyCenter(b[knee].rb)),c=Len(BodyCenter(b[knee].rb)-BodyCenter(b[foot].rb));
+					if(std::isfinite(a)&&std::isfinite(c)&&a>0.f&&c>0.f) {m.legSegments[s][0]=a;m.legSegments[s][1]=c;}
+				}
 			}
 		}
 		if(m.legRest[0]>0.f&&m.legRest[1]>0.f) m.bodyScale=0.5f*(m.legRest[0]+m.legRest[1]);
@@ -1188,6 +1234,8 @@ namespace
 		dst.bodyScale=src.bodyScale;
 		memcpy(dst.armReach,src.armReach,sizeof(dst.armReach));
 		memcpy(dst.legRest,src.legRest,sizeof(dst.legRest));
+		memcpy(dst.armSegments,src.armSegments,sizeof(dst.armSegments));
+		memcpy(dst.legSegments,src.legSegments,sizeof(dst.legSegments));
 		memcpy(dst.creatureFeet,src.creatureFeet,sizeof(dst.creatureFeet));
 		return dst.standingPose;
 	}
@@ -2260,6 +2308,113 @@ namespace
 		if(len>0.95f) d=d*(0.95f/len);
 		return shoulder+d*reach;
 	}
+	// Repere anatomique derive des epaules et du tronc, pas de la direction du tir.
+	// Les axes horizontaux servent a la protection ; le vecteur anterior 3D aux genoux.
+	struct FallFrame
+	{
+		V3 forward,right,anterior;
+		bool valid;
+	};
+	V3 Flat(V3 v) { v.z=0.f; return v; }
+	FallFrame MakeFallFrame(V3 pelvis,V3 chest,V3 left,V3 right,V3 reference)
+	{
+		V3 spine=Norm(chest-pelvis),lateral=Norm(right-left);
+		if(Len(spine)<0.5f||Len(lateral)<0.5f) return {};
+		V3 anterior=Norm(Cross(spine,lateral));
+		if(Len(anterior)<0.5f) return {};
+		if(Len(reference)>0.5f&&Dot(anterior,reference)<0.f) anterior=anterior*-1.f;
+		V3 f=Norm(Flat(anterior)),r=Norm(Flat(lateral));
+		if(Len(f)<0.5f)
+		{
+			f=Norm(Flat(reference));
+			if(Len(f)<0.5f&&Len(r)>0.5f) f=Norm(Cross(V3{0,0,1},r));
+		}
+		if(Len(f)<0.5f) return {};
+		V3 orthogonal=Norm(Cross(f,V3{0,0,1}));
+		if(Dot(orthogonal,r)<0.f) orthogonal=orthogonal*-1.f;
+		return {f,orthogonal,anterior,true};
+	}
+	V3 FallDirection(V3 velocity,V3 lean,V3 fallback,float scale)
+	{
+		V3 v=Flat(velocity),l=Flat(lean);
+		if(Len(v)>0.12f*scale) return Norm(v);
+		if(Len(l)>0.05f) return Norm(l);
+		if(velocity.z< -0.25f*scale) return {0,0,0}; // chute verticale : pas de faux deplacement lateral
+		return Norm(Flat(fallback));
+	}
+	V3 LimitOffset(V3 v,float maxLen)
+	{
+		float len=Len(v);
+		if(!std::isfinite(len)||!(maxLen>=0.f)) return {0,0,0};
+		return len>maxLen&&len>0.f?v*(maxLen/len):v;
+	}
+	// Melange continu de trois reflexes : amortir devant, proteger la tete en arriere,
+	// ou poser le bras du cote de la chute en gardant l'autre proche du visage.
+	V3 DirectionalGuard(V3 shoulder,V3 head,const FallFrame& frame,V3 direction,int side,float reach,float pulse)
+	{
+		V3 out=frame.right*(side?1.f:-1.f),down={0,0,-1};
+		if(!frame.valid||!(reach>0.f)||!Finite(shoulder)||!Finite(head)) return shoulder;
+		direction=Norm(Flat(direction));
+		float front=Unit(Dot(direction,frame.forward)),back=Unit(-Dot(direction,frame.forward));
+		float near=Unit(Dot(direction,out)),far=Unit(-Dot(direction,out));
+		float guardWeight=Unit(0.88f*back+0.82f*far);
+		V3 guard=LimitOffset(head-shoulder+out*(0.14f*reach),0.84f*reach);
+		V3 brace=(direction*(0.42f+0.20f*front+0.16f*near)+out*(0.26f+0.06f*near)+down*(0.62f-0.13f*back))*reach;
+		brace=LimitOffset(brace,reach*0.94f);
+		V3 offset=brace*(1.f-guardWeight)+guard*guardWeight;
+		// Apres un choc, rapprocher les mains de leur cible sans verrouiller le bras.
+		offset=offset*(1.f-0.12f*Unit(pulse));
+		return shoulder+LimitOffset(offset,reach*0.95f);
+	}
+	V3 SmoothGuard(V3 previous,V3 desired,float dt,float pulse)
+	{
+		float alpha=1.f-expf(-(12.f+9.f*Unit(pulse))*fmaxf(0.f,dt));
+		return previous+(desired-previous)*Unit(alpha);
+	}
+	// Une cible intermediaire a deux segments : conserver le cote de flexion
+	// deja present si le membre est franchement plie. Ne pas imposer de pose articulaire.
+	bool BendTarget(V3 root,V3 joint,V3 end,V3 preferred,float a,float b,V3& target)
+	{
+		if(!(a>1e-4f&&b>1e-4f)||!Finite(root)||!Finite(joint)||!Finite(end)||!Finite(preferred)||
+			!std::isfinite(a+b)) return false;
+		V3 d=end-root; float distance=Len(d);
+		if(!(distance>1e-4f)||distance>1.10f*(a+b)||distance<fabsf(a-b)*0.90f) return false;
+		V3 axis=Norm(d);
+		float len=fminf(a+b-1e-5f,fmaxf(fabsf(a-b)+1e-5f,distance));
+		if(!(len>0.f)) return false;
+		float along=(a*a+len*len-b*b)/(2.f*len);
+		float height=sqrtf(fmaxf(0.f,a*a-along*along));
+		V3 pole=preferred-axis*Dot(preferred,axis);
+		V3 actual=joint-root-axis*Dot(joint-root,axis);
+		if(Len(actual)>0.12f*fminf(a,b)&&(Len(pole)<1e-5f||Dot(actual,pole)<0.f)) pole=actual;
+		pole=Norm(pole);
+		if(Len(pole)<0.5f) return false;
+		target=root+axis*along+pole*height;
+		return Finite(target);
+	}
+	void GuideBend(const Body* b,int root,int joint,int end,V3 preferred,const float* length,float power,float dt,bool* touched)
+	{
+		if(!Dyn(b,root)||!Dyn(b,joint)||!Dyn(b,end)||root==joint||joint==end||root==end||!(power>0.f)) return;
+		V3 goal;
+		if(!BendTarget(BodyCenter(b[root].rb),BodyCenter(b[joint].rb),BodyCenter(b[end].rb),
+			preferred,length[0],length[1],goal)) return;
+		PullBody(b,joint,root,goal,12.f,5.f,1.f,0.22f*Unit(power),dt);
+		touched[joint]=touched[root]=true;
+	}
+	bool CenterVelocity(const Body* b,int n,V3& velocity,float& mass)
+	{
+		mass=0.f; velocity={};
+		for(int k=0;k<n;++k) if(Dyn(b,k))
+		{
+			float w=MassOf(b[k].rb); V3 v=Load3(b[k].rb,hk::kLinVelocity);
+			if(!(w>0.f)||!Finite(v)) return false;
+			mass+=w; velocity=velocity+v*w;
+		}
+		if(!(mass>0.f)||!std::isfinite(mass)||!Finite(velocity)) return false;
+		velocity=velocity*(1.f/mass);
+		return Finite(velocity);
+	}
+
 	bool UpdateMuscle(MuscleTask& m, DWORD now)
 	{
 		if (!g_cfg.muscles || forms::LookupByID(m.refID) != m.ref) return false;
@@ -2303,6 +2458,8 @@ namespace
 		{
 			m.hasPose=false; m.h0=0.f; m.liveBalance=false; m.recovery=false;
 			m.bodyScale=m.reach=0.f; m.armReach[0]=m.armReach[1]=m.legRest[0]=m.legRest[1]=0.f;
+			memset(m.armSegments,0,sizeof(m.armSegments)); memset(m.legSegments,0,sizeof(m.legSegments));
+			m.reflex=FallReflex{}; m.guardInitialized[0]=m.guardInitialized[1]=false;
 			CaptureLimbLengths(m,b,n);
 			if(m.death.upTime>age) { if(m.dying) m.duration-=m.death.upTime-age; m.death.upTime=age; m.stepFoot=-1; }
 		}
@@ -2330,6 +2487,16 @@ namespace
 		float t = age / fmaxf(0.001f,m.duration);
 		float standT = (m.dying || m.liveBalance) ? m.death.upTime : 0.f;
 		bool legs = (m.dying || m.liveBalance) && m.h0 > 0.f && humanoid; // humain mort debout : modele de jambes, chute mesuree
+		bool adaptiveReflex=m.dying&&g_cfg.adaptiveDeaths&&humanoid&&!m.death.element&&!m.death.explosion;
+		V3 observed={}; float observedMass=0.f;
+		if(adaptiveReflex)
+		{
+			if(!(m.bodyScale>0.f)) CaptureLimbLengths(m,b,n);
+			if(CenterVelocity(b,n,observed,observedMass))
+				m.reflex.Observe(observed,observedMass,GravityOf(b[chest].rb),m.bodyScale,dt,age>=standT&&!m.floor.entered);
+			else m.reflex=FallReflex{};
+		}
+		else m.reflex=FallReflex{};
 
 		// debut de la chute : il tombe du cote ou il part vraiment (vitesse, sinon inclinaison du dos)
 		if (legs && age >= standT && !m.fell)
@@ -2669,6 +2836,37 @@ namespace
 		// 2. les mains se tendent pour amortir la chute
 		const char* sides[2][2] = {{"Bip01 L Hand", "Bip01 L UpperArm"}, {"Bip01 R Hand", "Bip01 R UpperArm"}};
 		V3 chestPos = BodyCenter(b[chest].rb);
+		bool protecting=adaptiveReflex&&!upright&&!writhing&&!flying;
+		FallFrame frame={}; V3 direction={},headPos=chestPos;
+		if(protecting&&Dyn(b,pelvis))
+		{
+			int ls=FindBody(b,n,sides[0][1]),rs=FindBody(b,n,sides[1][1]),head=FindBody(b,n,"Bip01 Head");
+			V3 pel=BodyCenter(b[pelvis].rb);
+			if(ls>=0&&rs>=0)
+				frame=MakeFallFrame(pel,chestPos,BodyCenter(b[ls].rb),BodyCenter(b[rs].rb),ToWorld(b[chest].rb,m.chestForwardLocal));
+			if(head>=0) headPos=BodyCenter(b[head].rb);
+			else headPos=chestPos+Norm(chestPos-pel)*(0.28f*m.bodyScale);
+			float scale=sqrtf(m.bodyScale*Len(GravityOf(b[chest].rb)));
+			V3 lean=(chestPos-pel)*(1.f/fmaxf(0.001f,m.bodyScale));
+			direction=FallDirection(observedMass>0.f?observed:Load3(b[chest].rb,hk::kLinVelocity),lean,m.fallDir,scale);
+			V3 redirected=Norm(Flat(m.reflex.approach));
+			if(Len(redirected)>0.5f&&m.reflex.pulse>0.f)
+				direction=Norm(direction*(1.f-m.reflex.pulse)+redirected*m.reflex.pulse);
+			if(frame.valid)
+			{
+				// Pendant la chute, orienter doucement les genoux dans leur plan de flexion,
+				// sans forcer une extension ni les soustraire a la gravite.
+				for(int s=0;s<2;++s)
+				{
+					int root=FindBody(b,n,s?"Bip01 R Thigh":"Bip01 L Thigh");
+					int knee=FindBody(b,n,s?"Bip01 R Calf":"Bip01 L Calf");
+					int foot=FindBody(b,n,s?"Bip01 R Foot":"Bip01 L Foot");
+					V3 pole=frame.anterior+frame.right*(s?0.12f:-0.12f);
+					GuideBend(b,root,knee,foot,pole,m.legSegments[s],strength*m.legPower[s],dt,touched);
+				}
+			}
+		}
+		else m.guardInitialized[0]=m.guardInitialized[1]=false;
 		int wound = m.death.grab ? FindBody(b, n, m.death.wound) : -1;
 		for (int s = 0; s < 2 && !flying && elem != kElem_Shock; ++s)
 		{
@@ -2677,7 +2875,7 @@ namespace
 			if (hand < 0 || shoulder < 0 || !hk::IsDynamic(At<UInt8>(b[hand].rb, hk::kMotionType))) continue;
 			V3 sh = BodyCenter(b[shoulder].rb);
 			if(m.armReach[s]>0.f) m.reach=m.armReach[s];
-			else if(m.reach<=0.f) m.reach=Len(BodyCenter(b[hand].rb)-sh)*1.25f;
+			else m.reach=Len(BodyCenter(b[hand].rb)-sh)*1.25f;
 			V3 target;
 			float pull = strength;
 			if (wound >= 0 && s == m.death.grabHand)
@@ -2718,6 +2916,24 @@ namespace
 				target=m.dying&&g_cfg.adaptiveDeaths?ProtectiveTarget(sh,chestPos,m.fallDir,Load3(b[chest].rb,hk::kLinVelocity),m.reach)
 					:sh+m.fallDir*(m.reach*0.6f)+side*0.3f+V3{0,0,-m.reach*0.5f};
 			}
+			if(protecting&&frame.valid&&m.reach>0.f)
+			{
+				V3 guard=DirectionalGuard(sh,headPos,frame,direction,s,m.reach,m.reflex.pulse);
+				bool guardingWound=wound>=0&&s==m.death.grabHand;
+				float risk=Unit(Len(observedMass>0.f?observed:Load3(b[chest].rb,hk::kLinVelocity))/
+					fmaxf(0.001f,sqrtf(m.bodyScale*Len(GravityOf(b[chest].rb))))+m.reflex.pulse);
+				// Le reflexe de protection peut prendre temporairement le dessus sur la main a la plaie.
+				float mix=guardingWound?Unit((risk-0.25f)*1.5f):1.f;
+				target=target*(1.f-mix)+guard*mix;
+				pull=guardingWound?pull*(1.f-mix)+strength*mix:pull;
+				V3 desired=LimitOffset(target-sh,m.reach);
+				if(!m.guardInitialized[s]) {m.guardOffset[s]=LimitOffset(BodyCenter(b[hand].rb)-sh,m.reach);m.guardInitialized[s]=true;}
+				m.guardOffset[s]=SmoothGuard(m.guardOffset[s],desired,dt,m.reflex.pulse);
+				target=sh+m.guardOffset[s];
+				int elbow=FindBody(b,n,s?"Bip01 R Forearm":"Bip01 L Forearm");
+				V3 pole=frame.right*(s?0.7f:-0.7f)-frame.anterior*0.25f+V3{0,0,-0.5f};
+				GuideBend(b,shoulder,elbow,hand,pole,m.armSegments[s],strength*m.armPower[s]*mix,dt,touched);
+			}
 			if (g_cfg.terrainAware && g_cfg.braceEnvironment && !writhing && elem == kElem_None
 				&& !(wound >= 0 && s == m.death.grabHand) && (!upright || m.imbalance > 0.3f))
 			{
@@ -2747,6 +2963,13 @@ namespace
 
 		for (int k = 0; k < n; ++k)
 			if (touched[k]) Wake(b[k].rb);
+		// Comparer au prochain pas la vitesse apres nos propres impulsions, pas avant.
+		if(adaptiveReflex&&m.reflex.sampled)
+		{
+			V3 finalV; float finalMass;
+			if(CenterVelocity(b,n,finalV,finalMass)) {m.reflex.previous=finalV;m.reflex.mass=finalMass;}
+			else m.reflex=FallReflex{};
+		}
 		return true;
 	}
 

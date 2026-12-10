@@ -2,7 +2,16 @@
 
 Plugin xNVSE pour Fallout New Vegas : les PNJ **vivants** réagissent physiquement aux coups. Le mod est autonome : il remplace le mod Ragdolls (ne pas les activer ensemble). Conception : [docs/00-conception.md](docs/00-conception.md).
 
-État : version 0.20.0-alpha, **pas encore testée en jeu** (les calculs d'équilibre sont vérifiés hors du jeu par `test.cmd`). Les PNJ vivants restent ceux du jeu de base : tout se joue à leur mort, façon Euphoria, exagérée. Presque chaque mort (tir à la tête compris) commence par une **agonie debout** : ses jambes le portent en poussant sur le sol, il se retient, fait des pas pour se rattraper quand la balle ou son élan le déséquilibrent (point de capture), mouline des bras, regarde son tireur, porte la main à sa blessure, encaisse les balles suivantes (jambe touchée qui flanche, bras qui pend, dos qui plie). Il tombe quand il perd vraiment l'équilibre ou que ses forces sont parties, se protège en tombant, puis se tord au sol. Explosions, feu et courant ont leurs propres morts ; les créatures ont un modèle plus simple.
+État : version 0.21.0-alpha, **pas encore testée en jeu** (les calculs d'équilibre sont vérifiés hors du jeu par `test.cmd`). Les PNJ vivants restent ceux du jeu de base : tout se joue à leur mort, façon Euphoria, exagérée. Presque chaque mort (tir à la tête compris) commence par une **agonie debout** : ses jambes le portent en poussant sur le sol, il se retient, fait des pas pour se rattraper quand la balle ou son élan le déséquilibrent (point de capture), mouline des bras, regarde son tireur, porte la main à sa blessure, encaisse les balles suivantes (jambe touchée qui flanche, bras qui pend, dos qui plie). Il tombe quand il perd vraiment l'équilibre ou que ses forces sont parties, se protège en tombant, puis se tord au sol. Explosions, feu et courant ont leurs propres morts ; les créatures ont un modèle plus simple.
+
+## Nouveautés 0.21.0-alpha
+
+- Réflexes de chute directionnels : appui avant, protection de la tête en arrière, asymétrie latérale et chute verticale. Le repère vient du tronc et des épaules. Les cibles sont mélangées et lissées plutôt que changées brutalement.
+- Le réflexe de protection peut prendre temporairement le dessus sur la main portée à la blessure selon la vitesse de chute.
+- Réponse aux rebonds : estimation d'une décélération externe à partir de la vitesse massique du ragdoll, en retirant l'accélération gravitationnelle et en échantillonnant après les impulsions du contrôleur. Elle oriente brièvement le réflexe ; aucune nouvelle force de collision n'est inventée. Ce n'est pas une identification certaine d'un contact du décor.
+- Coordination douce des coudes et des genoux selon les deux longueurs des segments et le côté de flexion existant. Ce guidage n'est pas une IK complète et les contraintes Havok restent maîtresses des articulations.
+
+Ces comportements sont actifs avec bAdaptiveDeaths=1, par défaut. Aucun nouvel offset ou hook natif. Vérifier les chutes dans le jeu, notamment les squelettes moddés et les rebonds contre le décor.
 
 ## Nouveautés 0.20.0-alpha
 
