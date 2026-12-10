@@ -19,8 +19,8 @@
 
 namespace
 {
-	constexpr UInt32 kPluginVersion = 25;            // pour xNVSE : entier qui augmente a chaque version publiee
-	constexpr const char* kVersionName = "0.25.0-alpha"; // pour les joueurs : version du paquet
+	constexpr UInt32 kPluginVersion = 26;            // pour xNVSE : entier qui augmente a chaque version publiee
+	constexpr const char* kVersionName = "0.26.0-alpha"; // pour les joueurs : version du paquet
 	constexpr const char* kPluginName = "NVReactiveRagdoll";
 
 	PluginHandle g_handle = 0xFFFFFFFF;
@@ -931,6 +931,11 @@ namespace
 		float started;
 		float previousVz, unstable;
 		bool sampled, entered, active;
+		void RememberVelocity(float vz)
+		{
+			if(sampled&&std::isfinite(vz)) previousVz=vz;
+			else if(!std::isfinite(vz)) {sampled=false;quiet=unstable=0.f;active=false;}
+		}
 		bool Observe(float dt,float h,float g,float relativeHeight,float speed,float angular,float vz,bool support,bool requireSupport)
 		{
 			if(!(dt>0.f&&h>0.f&&g>0.f)||!std::isfinite(h)||!std::isfinite(g)||!std::isfinite(speed)||!std::isfinite(vz)||
@@ -1563,11 +1568,26 @@ namespace
 	void AddLinVel(UInt8* rb,V3 dv) { AddVelocity(rb,hk::kLinVelocity,dv); }
 	void AddAngVel(UInt8* rb,V3 dw) { AddVelocity(rb,hk::kAngVelocity,dw); }
 
+	// Valider les deux destinations avant d'ecrire, afin de ne pas perdre
+	// la reaction opposee lorsque l'une des vitesses n'est pas finie.
+	bool AddVelocityPair(UInt8* a,UInt8* b,UInt32 offset,V3 da,V3 db)
+	{
+		if(!a||!b||a==b||!hk::IsDynamic(At<UInt8>(a,hk::kMotionType))||
+			!hk::IsDynamic(At<UInt8>(b,hk::kMotionType))||!Finite(da)||!Finite(db)) return false;
+		V3 va=Load3(a,offset)+da,vb=Load3(b,offset)+db;
+		if(!Finite(va)||!Finite(vb)) return false;
+		float* pa=&At<float>(a,offset),*pb=&At<float>(b,offset);
+		pa[0]=va.x;pa[1]=va.y;pa[2]=va.z;pb[0]=vb.x;pb[1]=vb.y;pb[2]=vb.z;
+		return true;
+	}
+
 	// Tire l'os `hand` vers target, l'os d'appui `chest` en sens inverse (ressort amorti, PD) : un muscle tire entre
 	// deux os, le corps entier n'est pas propulse.
 	void PullBody(const Body* b, int hand, int chest, V3 target, float kp, float kd, float maxDv, float strength, float dt)
 	{
-		if(hand<0||chest<0||hand==chest||!Finite(target)||!(dt>0.f)||!std::isfinite(strength)||strength<=0.f) return;
+		if(hand<0||chest<0||hand==chest||!Finite(target)||!(dt>0.f&&dt<=0.08f)||
+			!std::isfinite(strength)||strength<=0.f||!std::isfinite(kp)||!std::isfinite(kd)||
+			!std::isfinite(maxDv)||kp<0.f||kd<0.f||maxDv<=0.f) return;
 		UInt8* h = b[hand].rb;
 		UInt8* c = b[chest].rb;
 		if(!hk::IsDynamic(At<UInt8>(h,hk::kMotionType))||!hk::IsDynamic(At<UInt8>(c,hk::kMotionType))) return;
@@ -1583,8 +1603,7 @@ namespace
 		float imh = At<float>(h, hk::kInvMass), imc = At<float>(c, hk::kInvMass);
 		if(!(imh>0.f&&imc>0.f)||!std::isfinite(imh+imc)||!Finite(dv)) return;
 		V3 J = dv * (1.f / (imh + imc)); // impulsion qui change la vitesse relative de dv
-		AddLinVel(h, J * imh);
-		AddLinVel(c, J * -imc);
+		AddVelocityPair(h,c,hk::kLinVelocity,J*imh,J*-imc);
 	}
 
 	void PullHand(const Body* b, int hand, int chest, V3 target, float strength, float dt)
@@ -1615,7 +1634,10 @@ namespace
 
 	bool ApplyRelativeAngularChange(UInt8* child, UInt8* parent, V3 dw)
 	{
-		if (child == parent) return false;
+		if(!child||!parent||child==parent||!Finite(dw)||
+			!hk::IsDynamic(At<UInt8>(child,hk::kMotionType))||!hk::IsDynamic(At<UInt8>(parent,hk::kMotionType))) return false;
+		V3 ic=Load3(child,hk::kInvInertia),ip=Load3(parent,hk::kInvInertia);
+		if(!Finite(ic)||!Finite(ip)||ic.x<0.f||ic.y<0.f||ic.z<0.f||ip.x<0.f||ip.y<0.f||ip.z<0.f) return false;
 		const V3 axes[3] = {{1,0,0}, {0,1,0}, {0,0,1}};
 		M3 sum;
 		float scale = 0.f;
@@ -1633,9 +1655,7 @@ namespace
 		V3 J = V3{Dot(dw,Cross(b,c)), Dot(dw,Cross(c,a)), Dot(dw,Cross(a,b))} * (1.f / (det * scale));
 		V3 dc = WorldInvInertia(child,J), dp = WorldInvInertia(parent,J);
 		if (!std::isfinite(Len(dc)) || !std::isfinite(Len(dp))) return false;
-		AddAngVel(child,dc);
-		AddAngVel(parent,dp * -1.f);
-		return true;
+		return AddVelocityPair(child,parent,hk::kAngVelocity,dc,dp*-1.f);
 	}
 
 	// Muscle d'une articulation : ramene l'os ck vers la rotation `pose` par rapport a son parent cp (ressort amorti
@@ -1643,6 +1663,7 @@ namespace
 	// selon leur inertie : la rotation relative change de dw, rien ne tourne « tout seul ».
 	void JointMuscle(UInt8* ck, UInt8* cp, const M3& pose, V3 extra, float kp, float kd, float maxDw, float dt)
 	{
+		if(!ck||!cp||!(dt>0.f&&dt<=0.08f)||!Finite(extra)||!std::isfinite(kp)||!std::isfinite(kd)||!std::isfinite(maxDw)||kp<0.f||kd<0.f||maxDw<=0.f) return;
 		float ik = InvInertia(ck), ip = InvInertia(cp);
 		if (ik + ip <= 0.f) return;
 		M3 want = Mul(RotOf(cp), pose);                               // ou l'os devrait etre (monde)
@@ -2776,6 +2797,7 @@ namespace
 			if(!valid||!(maxDv>0.f&&maxDw>0.f)||!std::isfinite(maxDv+maxDw)) return false;
 			V3 dv[kMaxBodies],dw[kMaxBodies],p={},l={},center={};
 			float mass=0.f;
+			bool changed=false;
 			bool useSupport=false;
 			if(support) for(int k=0;k<count;++k) if(support[k]) useSupport=true;
 			for(int k=0;k<count;++k)
@@ -2784,10 +2806,12 @@ namespace
 				dv[k]=Load3(b[k].rb,hk::kLinVelocity)-e.v;
 				dw[k]=Load3(b[k].rb,hk::kAngVelocity)-e.w;
 				if(!Finite(dv[k])||!Finite(dw[k])) return Restore(b);
+				changed|=dv[k].x!=0.f||dv[k].y!=0.f||dv[k].z!=0.f||dw[k].x!=0.f||dw[k].y!=0.f||dw[k].z!=0.f;
 				p=p+dv[k]*e.mass;
 				l=l+Spin(e,dw[k])+Cross(e.pos-origin,dv[k]*e.mass);
 				if(!useSupport||support[k]) {mass+=e.mass;center=center+e.pos*e.mass;}
 			}
+			if(!changed) return true;
 			if(!Finite(p)||!Finite(l)||!(mass>0.f)||!std::isfinite(mass)||!Finite(center)) return Restore(b);
 			center=center*(1.f/mass);
 			V3 shift=p*(1.f/mass),angular=l-Cross(center-origin,p),tensor[3]={};
@@ -3507,6 +3531,7 @@ namespace
 		}
 		for (int k = 0; k < n; ++k)
 			if (touched[k]) Wake(b[k].rb);
+		if(adaptiveFloor) m.floor.RememberVelocity(Load3(b[chest].rb,hk::kLinVelocity).z);
 		if(upright&&!humanoid&&g_cfg.adaptiveDeaths&&!(g_cfg.creatureSupport&&g_cfg.terrainAware)) RememberCreatureVelocities(m,b,n);
 		// Comparer au prochain pas la vitesse apres nos propres impulsions, pas avant.
 		if(adaptiveReflex&&m.reflex.sampled)

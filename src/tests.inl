@@ -794,6 +794,47 @@ int main()
 		Check(!PlanLanding(d.b,6,d.body[4].mem,other,start,desired,10.f,landing,lift),"terrain : aucun monde de test",0.f);
 	}
 
+	// 55. Validation des deux corps avant une action/reaction.
+	{
+		FakeBody a,b;InitBody(a,{0,0,0},2.f,2.f);InitBody(b,{0,1,0},4.f,4.f);
+		At<UInt8>(b.mem,hk::kMotionType)=hk::kKeyframed;
+		Check(!ApplyRelativeAngularChange(a.mem,b.mem,{1,0,0})&&Len(Load3(a.mem,hk::kAngVelocity))==0.f,
+			"couple : parent anime refuse",0.f);
+		At<UInt8>(b.mem,hk::kMotionType)=hk::kBox;
+		At<float>(b.mem,hk::kLinVelocity)=HUGE_VALF;
+		Check(!AddVelocityPair(a.mem,b.mem,hk::kLinVelocity,{1,0,0},{-0.5f,0,0})&&Len(Load3(a.mem,hk::kLinVelocity))==0.f,
+			"traction : aucune demi-impulsion invalide",0.f);
+		At<float>(b.mem,hk::kLinVelocity)=0.f;
+		Check(AddVelocityPair(a.mem,b.mem,hk::kLinVelocity,{1,0,0},{-0.5f,0,0})&&
+			Len(Load3(a.mem,hk::kLinVelocity)*2.f+Load3(b.mem,hk::kLinVelocity)*4.f)<1e-6f,
+			"traction : paire valide conserve P",0.f);
+		Body pair[2]={{"A",a.mem,1},{"B",b.mem,-1}};
+		PullBody(pair,0,1,{10,0,0},25.f,6.f,-1.f,1.f,dt);
+		Check(Load3(a.mem,hk::kLinVelocity).x==1.f,"traction : limite negative refusee",1.f);
+	}
+	// 56. echantillon apres les efforts.
+	{
+		FloorPhase floor={};bool ok=false;
+		for(int k=0;k<20;++k)
+		{
+			ok=floor.Observe(dt,10.f,9.8f,1.f,0.f,0.f,0.f,false,false);
+			floor.RememberVelocity(0.f);
+		}
+		Check(ok,"sol : echantillon apres effort stable",floor.quiet);
+		floor.RememberVelocity(-1.f);
+		Check(floor.Observe(dt,10.f,9.8f,1.f,1.f,0.f,-1.f,false,false),"sol : propre impulsion ignoree",floor.quiet);
+		floor.RememberVelocity(-1.f);
+		for(int k=0;k<8;++k) ok=floor.Observe(dt,10.f,9.8f,1.f,1.f,0.f,-1.f-9.8f*dt*(k+1),false,false);
+		Check(!ok,"sol : acceleration externe persistante detectee",floor.unstable);
+	}
+	// 57. projection inactive.
+	{
+		Dummy d;InternalMotion batch={};bool touched[kMaxBodies]={};
+		bool ok=batch.Capture(d.b,6)&&batch.Project(d.b,nullptr,1.f,1.f,touched);
+		bool any=false;for(int k=0;k<6;++k) any|=touched[k];
+		Check(ok&&!any,"projection : aucun changement sans effort",0.f);
+	}
+
 	// Pour information (pas un test) : ce qu'il fait selon la force de la poussee, sur 5 secondes
 	printf("\nPoussee (x h0/T0)  ->  resultat sur 5 s\n");
 	for (float push : {0.1f, 0.2f, 0.4f, 0.6f, 0.9f, 1.3f, 1.8f})
