@@ -1067,6 +1067,8 @@ namespace
 		V3 stepArc;
 		float jointFatigue[kMaxBodies],legFatigue[2],armFatigue[2],trunkFatigue;
 		UInt32 fatigueSignature;
+		V3 floorOffset[2];
+		bool floorTargetInitialized[2];
 	};
 	constexpr int kMaxMuscles = 24;
 	SInt32 KnockedState(void* actorRef); // plus bas
@@ -1542,6 +1544,20 @@ namespace
 	void PullHand(const Body* b, int hand, int chest, V3 target, float strength, float dt)
 	{
 		PullBody(b, hand, chest, target, g_cfg.armPull, g_cfg.armDamping, g_cfg.armMaxDv, strength, dt);
+	}
+
+	// La vitesse de correction d'un petit membre doit rester proportionnee a sa
+	// longueur et a la gravite. Ne jamais depasser le plafond choisi dans le MCM.
+	float LimbSpeedLimit(float configured,float length,float gravity)
+	{
+		if(!(configured>0.f)||!std::isfinite(configured)) return 0.f;
+		if(!(length>0.f&&gravity>0.f)||!std::isfinite(length*gravity)) return configured;
+		return fminf(configured,1.15f*sqrtf(length*gravity));
+	}
+	void PullAdaptiveLimb(const Body* b,int limb,int root,V3 target,float strength,float dt,float length)
+	{
+		float gravity=Len(GravityOf(b[root].rb));
+		PullBody(b,limb,root,target,g_cfg.armPull,g_cfg.armDamping,LimbSpeedLimit(g_cfg.armMaxDv,length,gravity),strength,dt);
 	}
 
 	// Couple interne : utiliser le tenseur d'inertie complet dans le monde, pas sa moyenne.
@@ -2743,6 +2759,39 @@ namespace
 		return Unit(value+(Unit(target)-value)*(1.f-expf(-fmaxf(0.f,rate*dt))));
 	}
 
+	// Gestes residuels alternes : chaque membre a une fenetre d'effort et de repos.
+	// L'enveloppe s'annule aux transitions ; les cibles peuvent varier sans a-coup.
+	struct FloorDrive {float effort,variant,curl;};
+	FloorDrive GroundDrive(float elapsed,float duration,float interval,float seed,int side,float baseCurl)
+	{
+		FloorDrive d={0.f,0.f,Unit(baseCurl)};
+		if(!(elapsed>=0.f&&elapsed<duration&&duration>0.f)||!std::isfinite(elapsed+duration+interval+seed)) return d;
+		float period=Clamp(interval,0.30f,1.50f);
+		float phase=elapsed/period+seed/6.2831853f+side*0.5f;
+		float cycle=floorf(phase),u=phase-cycle;
+		float envelope=u<0.74f?sinf(3.14159265f*u/0.74f):0.f;
+		d.effort=envelope*envelope*(1.f-0.35f*Unit(elapsed/duration));
+		d.variant=sinf(cycle*1.73f+seed+side*2.1f);
+		d.curl=Clamp(baseCurl-d.effort*(0.08f+0.07f*(0.5f+0.5f*d.variant)),0.25f,0.90f);
+		return d;
+	}
+	V3 GroundHandTarget(V3 shoulder,V3 chest,V3 pelvis,V3 anterior,float reach,const FloorDrive& drive)
+	{
+		if(!(reach>0.f)||!Finite(shoulder)||!Finite(chest)||!Finite(pelvis)) return shoulder;
+		V3 out=Norm(shoulder-chest);
+		// Sur le ventre, viser le cote du tronc plutot qu'un point sous le corps.
+		if(anterior.z< -0.35f)
+		{
+			anterior.z=0.f;anterior=Norm(anterior);
+			out.z=0.f;out=Norm(out);
+		}
+		float along=Clamp(0.38f+0.24f*drive.variant,0.10f,0.65f);
+		V3 goal=chest+(pelvis-chest)*along+out*(0.25f*reach)+anterior*(0.16f*reach)+V3{0,0,0.05f*reach};
+		// Ce plancher est un garde-fou geometrique, PAS une mesure de la surface.
+		goal.z=fmaxf(goal.z,fminf(shoulder.z,chest.z)-0.08f*reach);
+		return shoulder+LimitOffset(goal-shoulder,0.95f*reach);
+	}
+
 	bool UpdateMuscle(MuscleTask& m, DWORD now)
 	{
 		if (!g_cfg.muscles || forms::LookupByID(m.refID) != m.ref) return false;
@@ -2788,6 +2837,7 @@ namespace
 			m.bodyScale=m.reach=0.f; m.armReach[0]=m.armReach[1]=m.legRest[0]=m.legRest[1]=0.f;
 			memset(m.armSegments,0,sizeof(m.armSegments)); memset(m.legSegments,0,sizeof(m.legSegments));
 			m.reflex=FallReflex{}; m.guardInitialized[0]=m.guardInitialized[1]=false;
+			m.floorTargetInitialized[0]=m.floorTargetInitialized[1]=false;
 			CaptureLimbLengths(m,b,n);
 			if(m.death.upTime>age) { if(m.dying) m.duration-=m.death.upTime-age; m.death.upTime=age; m.stepFoot=-1; }
 		}
@@ -3058,9 +3108,17 @@ namespace
 		}
 		else m.protectionBlend=m.floorBlend=0.f;
 
+		bool adaptiveGround=writhing&&adaptiveCoordination&&m.floor.entered;
+		FloorDrive floorDrive[2]={};
+		if(adaptiveGround)
+		{
+			for(int s=0;s<2;++s) floorDrive[s]=GroundDrive(age-m.floor.started,g_cfg.writheTime,g_cfg.writheTimer,m.death.motion.phase,s,m.death.motion.floorCurl);
+		}
+		else m.floorTargetInitialized[0]=m.floorTargetInitialized[1]=false;
+
 		// 7. au sol (writhe) : toutes les fWritheTimer s, les mains changent d'endroit pres du ventre, les jambes se
 		//    replient ; une creature agite doucement le bout de ses membres
-		if (writhing && now >= m.nextFlail)
+		if (writhing && !adaptiveGround && now >= m.nextFlail)
 		{
 			m.nextFlail = now + (DWORD)(g_cfg.writheTimer * 1000.f);
 			for (V3& f : m.flail) f = Norm(RandomDir() + V3{0, 0, -0.3f});
@@ -3084,7 +3142,7 @@ namespace
 			{
 				int k=FindBody(b,n,feet[s]);
 				if (k < 0 || !hk::IsDynamic(At<UInt8>(b[k].rb, hk::kMotionType))) continue;
-				float curl=g_cfg.adaptiveDeaths?m.death.motion.floorCurl:0.6f;
+				float curl=adaptiveGround?floorDrive[s].curl:g_cfg.adaptiveDeaths?m.death.motion.floorCurl:0.6f;
 				V3 offset=BodyCenter(b[k].rb)-pel;
 				V3 target=pel+offset*curl;
 				if(g_cfg.adaptiveDeaths&&m.legRest[s]>0.f)
@@ -3093,7 +3151,9 @@ namespace
 					if(Len(offset)<=radius) continue; // ne pas etendre une jambe deja repliee
 					target=pel+Norm(offset)*radius;
 				}
-				PullHand(b,k,pelvis,target,strength*g_cfg.writhePull*(adaptiveCoordination?m.floorBlend*LegCapacity(m,s):1.f),dt);
+				float pull=strength*g_cfg.writhePull*(adaptiveCoordination?m.floorBlend*LegCapacity(m,s):1.f);
+				if(adaptiveGround) PullAdaptiveLimb(b,k,pelvis,target,pull*floorDrive[s].effort,dt,m.legRest[s]);
+				else PullHand(b,k,pelvis,target,pull,dt);
 				touched[k] = touched[pelvis] = true;
 			}
 		}
@@ -3240,6 +3300,13 @@ namespace
 				// au sol : la main erre pres du ventre et de la poitrine
 				target = chestPos + m.flail[s] * (m.reach * 0.35f) + V3{0, 0, -m.reach * 0.2f};
 				pull *= g_cfg.writhePull*(adaptiveCoordination?m.floorBlend:1.f);
+				if(adaptiveGround)
+				{
+					V3 pel=pelvis>=0?BodyCenter(b[pelvis].rb):chestPos;
+					V3 anterior=Norm(ToWorld(b[chest].rb,m.chestForwardLocal));
+					target=GroundHandTarget(sh,chestPos,pel,anterior,m.reach,floorDrive[s]);
+					pull*=floorDrive[s].effort;
+				}
 			}
 			else if (upright)
 			{
@@ -3300,10 +3367,22 @@ namespace
 				}
 			}
 			if(m.grip[s].other && (!g_cfg.gripEnvironment || !g_cfg.braceEnvironment || !g_cfg.terrainAware || writhing || elem!=kElem_None || (upright && m.imbalance<=0.3f))) ReleaseGrip(m.grip[s],now);
+			if(adaptiveGround)
+			{
+				if(wound>=0&&s==m.death.grabHand) pull*=m.floorBlend*(0.25f+0.75f*floorDrive[s].effort);
+				V3 desired=LimitOffset(target-sh,m.reach);
+				if(!m.floorTargetInitialized[s])
+				{
+					m.floorTargetInitialized[s]=true;m.floorOffset[s]=LimitOffset(BodyCenter(b[hand].rb)-sh,m.reach);
+				}
+				m.floorOffset[s]=SmoothGuard(m.floorOffset[s],desired,dt,0.f);
+				target=sh+m.floorOffset[s];
+			}
 			V3 reachVec=target-sh; float targetDist=Len(reachVec);
 			if(!Finite(target)||!std::isfinite(targetDist)||!(m.reach>0.f)) continue;
 			if(targetDist>m.reach) target=sh+reachVec*(m.reach/targetDist);
-			PullHand(b,hand,chest,target,pull*(fatigueActive?ArmCapacity(m,s):m.armPower[s]),dt);
+			if(fatigueActive) PullAdaptiveLimb(b,hand,chest,target,pull*ArmCapacity(m,s),dt,m.reach);
+			else PullHand(b,hand,chest,target,pull*m.armPower[s],dt);
 			touched[hand] = touched[chest] = true;
 		}
 

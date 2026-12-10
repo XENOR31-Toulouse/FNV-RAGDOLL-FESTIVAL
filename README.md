@@ -10,7 +10,10 @@ Plugin xNVSE pour Fallout New Vegas : les PNJ **vivants** réagissent physiqueme
 - Impacts successifs : la sévérité module l'affaiblissement et le temps de maintien restant. Les membres peuvent perdre de la force aussi pendant la chute ou au sol, sans relancer la durée.
 - Un ancien candidat de mort issu d'un impact non confirmé (plus de 200 ms) est remplacé par une réaction sans impulsion inventée ; un impact confirmé est conservé pendant l'attente de la physique. Cette fenêtre est une heuristique de corrélation des événements, pas une preuve de cause.
 
-Actif avec bAdaptiveDeaths=1, sans nouvel offset. Les tests de posture et d'ordre d'événements restent à valider dans le jeu.
+- Mouvements au sol : phases alternées d'effort et de repos, asymétrie par membre, cibles des mains adaptées à l'orientation du tronc et lissées. Le repli des jambes reste borné, sans extension artificielle.
+- Limite de vitesse musculaire adaptée à la longueur des membres et à la gravité, sans dépasser le réglage MCM. Les forces opposées restent conservatrices.
+
+Actif avec bAdaptiveDeaths=1, sans nouvel offset. Les tests de posture, d'ordre d'événements et de mouvements au sol restent à valider dans le jeu. La géométrie au sol n'est pas une détection de collision.
 
 ## Nouveautés 0.23.0-alpha
 
