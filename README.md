@@ -2,7 +2,14 @@
 
 Plugin xNVSE pour Fallout New Vegas : les PNJ **vivants** réagissent physiquement aux coups. Le mod est autonome : il remplace le mod Ragdolls (ne pas les activer ensemble). Conception : [docs/00-conception.md](docs/00-conception.md).
 
-État : version 0.27.0-alpha, **pas encore testée en jeu** (les calculs d'équilibre sont vérifiés hors du jeu par `test.cmd`). Les PNJ vivants restent ceux du jeu de base : tout se joue à leur mort, façon Euphoria, exagérée. Presque chaque mort (tir à la tête compris) commence par une **agonie debout** : ses jambes le portent en poussant sur le sol, il se retient, fait des pas pour se rattraper quand la balle ou son élan le déséquilibrent (point de capture), mouline des bras, regarde son tireur, porte la main à sa blessure, encaisse les balles suivantes (jambe touchée qui flanche, bras qui pend, dos qui plie). Il tombe quand il perd vraiment l'équilibre ou que ses forces sont parties, se protège en tombant, puis se tord au sol. Explosions, feu et courant ont leurs propres morts ; les créatures ont un modèle plus simple.
+État : version 0.28.0-alpha, **pas encore testée en jeu** (les calculs d'équilibre sont vérifiés hors du jeu par `test.cmd`). Les PNJ vivants restent ceux du jeu de base : tout se joue à leur mort, façon Euphoria, exagérée. Presque chaque mort (tir à la tête compris) commence par une **agonie debout** : ses jambes le portent en poussant sur le sol, il se retient, fait des pas pour se rattraper quand la balle ou son élan le déséquilibrent (point de capture), mouline des bras, regarde son tireur, porte la main à sa blessure, encaisse les balles suivantes (jambe touchée qui flanche, bras qui pend, dos qui plie). Il tombe quand il perd vraiment l'équilibre ou que ses forces sont parties, se protège en tombant, puis se tord au sol. Explosions, feu et courant ont leurs propres morts ; les créatures ont un modèle plus simple.
+
+## Nouveautés 0.28.0-alpha
+
+- Gestion des combats chargés : une mort confirmée en attente de ragdoll n'est plus évincée par un impact spéculatif ou une réaction vivante. Une nouvelle mort peut remplacer une tâche vivante lorsque le plafond est atteint, mais ne coupe pas les morts déjà actives. Une activation de feedback natif sans tâche correspondante est abandonnée.
+- Saisies expérimentales : préparation des impulsions linéaires et angulaires des deux corps avant écriture ; pas d'application d'une demi-paire en cas de valeur numérique invalide. Les objets fixes ne transmettent pas une vitesse résiduelle artificielle.
+
+Le plafond d'acteurs reste inchangé. Aucun nouvel offset mémoire ni hook. La validation numérique ne garantit pas la sûreté d'une écriture native si les objets changent de durée de vie dans le moteur.
 
 ## Nouveautés 0.27.0-alpha
 

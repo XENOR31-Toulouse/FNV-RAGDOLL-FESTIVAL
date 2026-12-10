@@ -19,8 +19,8 @@
 
 namespace
 {
-	constexpr UInt32 kPluginVersion = 27;            // pour xNVSE : entier qui augmente a chaque version publiee
-	constexpr const char* kVersionName = "0.27.0-alpha"; // pour les joueurs : version du paquet
+	constexpr UInt32 kPluginVersion = 28;            // pour xNVSE : entier qui augmente a chaque version publiee
+	constexpr const char* kVersionName = "0.28.0-alpha"; // pour les joueurs : version du paquet
 	constexpr const char* kPluginName = "NVReactiveRagdoll";
 
 	PluginHandle g_handle = 0xFFFFFFFF;
@@ -574,8 +574,10 @@ namespace
 
 	// Impulsion J (unites Havok) au point p (monde, unites Havok) sur un corps dynamique : vitesse lineaire J/m,
 	// vitesse angulaire I^-1 (r x J), avec I^-1 diagonale dans le repere du corps.
-	bool ApplyImpulse(UInt8* rb, V3 J, V3 p)
+	struct ImpulseWrite {V3 linear,angular;};
+	bool PrepareImpulse(UInt8* rb,V3 J,V3 p,ImpulseWrite& out)
 	{
+		if(!rb) return false;
 		UInt8 type = At<UInt8>(rb, hk::kMotionType);
 		if (!hk::IsDynamic(type)) return false;
 		float invMass = At<float>(rb, hk::kInvMass);
@@ -587,12 +589,37 @@ namespace
 		V3 local = {Dot(c0, L) * inv.x, Dot(c1, L) * inv.y, Dot(c2, L) * inv.z};
 		V3 dw = c0 * local.x + c1 * local.y + c2 * local.z;
 		V3 dv = J * invMass;
-		if(!Finite(dv)||!Finite(dw)||!Finite(Load3(rb,hk::kLinVelocity)+dv)||!Finite(Load3(rb,hk::kAngVelocity)+dw)) return false;
-		float* lv = &At<float>(rb, hk::kLinVelocity);
-		float* av = &At<float>(rb, hk::kAngVelocity);
-		lv[0] += dv.x; lv[1] += dv.y; lv[2] += dv.z;
-		av[0] += dw.x; av[1] += dw.y; av[2] += dw.z;
-		Wake(rb);
+		if(!Finite(inv)||inv.x<0.f||inv.y<0.f||inv.z<0.f||!Finite(dv)||!Finite(dw)) return false;
+		out.linear=Load3(rb,hk::kLinVelocity)+dv;
+		out.angular=Load3(rb,hk::kAngVelocity)+dw;
+		return Finite(out.linear)&&Finite(out.angular);
+	}
+	void WriteImpulse(UInt8* rb,const ImpulseWrite& v)
+	{
+		float* lv=&At<float>(rb,hk::kLinVelocity),*av=&At<float>(rb,hk::kAngVelocity);
+		lv[0]=v.linear.x;lv[1]=v.linear.y;lv[2]=v.linear.z;
+		av[0]=v.angular.x;av[1]=v.angular.y;av[2]=v.angular.z;
+	}
+	bool ApplyImpulse(UInt8* rb,V3 J,V3 p)
+	{
+		ImpulseWrite v;
+		if(!PrepareImpulse(rb,J,p,v)) return false;
+		WriteImpulse(rb,v);Wake(rb);
+		return true;
+	}
+	// Prevalider les deux changements lineaires ET angulaires. Un objet fixe ou
+	// anime fournit une reaction externe et n'est jamais modifie.
+	bool ApplyContactPair(UInt8* hand,UInt8* other,V3 J,V3 point)
+	{
+		if(!hand||!other||hand==other) return false;
+		UInt8 type=At<UInt8>(other,hk::kMotionType);
+		bool dynamic=hk::IsDynamic(type);
+		if(!dynamic&&type!=hk::kFixed&&type!=hk::kKeyframed) return false;
+		ImpulseWrite a,b;
+		if(!PrepareImpulse(hand,J,point,a)||(dynamic&&!PrepareImpulse(other,J*-1.f,point,b))) return false;
+		WriteImpulse(hand,a);
+		if(dynamic) WriteImpulse(other,b);
+		Wake(hand);if(dynamic) Wake(other);
 		return true;
 	}
 
@@ -1332,24 +1359,34 @@ namespace
 		return dst.standingPose;
 	}
 
+	// Priorite aux morts confirmees. Ne jamais interrompre une mort active
+	// pour faire place a une autre ; un feedback vivant est moins prioritaire.
+	MuscleTask* SelectMuscleSlot(MuscleTask* tasks,int count,int limit,UInt32 id,void* target,bool dying,bool recovery,DWORD now)
+	{
+		if(!id||!target||limit<=0) return nullptr;
+		MuscleTask *empty=nullptr,*living=nullptr;
+		int active=0;
+		for(int k=0;k<count;++k)
+		{
+			MuscleTask& m=tasks[k];
+			if(!m.refID) {if(!empty) empty=&m;continue;}
+			++active;
+			if(m.refID==id)
+			{
+				if(m.ref==target&&(m.dying||(!dying&&!recovery))) return nullptr;
+				return &m;
+			}
+			if(!m.dying&&(!living||now-m.start>now-living->start)) living=&m;
+		}
+		if(active<limit&&empty) return empty;
+		return dying&&active==limit?living:nullptr;
+	}
 	MuscleTask* StartMuscles(void* target, bool dying, V3 fallDir, const DeathStyle* death, bool waitDynamic = false, bool forRecovery = false,const MuscleTask* prePose=nullptr)
 	{
 		if (!g_cfg.muscles || (dying ? !g_cfg.musclesOnDeath : !g_cfg.musclesOnKnockdown)) return nullptr;
 		if (At<UInt8>(target, form::kTypeID) == form::kType_Creature && !g_cfg.creatureMuscles) return nullptr;
-		MuscleTask* slot = nullptr;
-		int active=0;
-		for (MuscleTask& m : g_muscles) if(m.refID) ++active;
-		for (MuscleTask& m : g_muscles)
-		{
-			if (m.refID == RefID(target))
-			{
-				if (m.ref==target && (m.dying || (!dying&&!forRecovery))) return nullptr; // un nouvel impact ne relance pas la reaction en cours
-				slot = &m;
-				break;
-			}
-			if (!slot && !m.refID && active<g_cfg.maxActiveRagdolls) slot = &m;
-		}
-		if (!slot) return nullptr; // trop de PNJ au sol en meme temps : les suivants tombent sans muscles
+		MuscleTask* slot=SelectMuscleSlot(g_muscles,kMaxMuscles,g_cfg.maxActiveRagdolls,RefID(target),target,dying,forRecovery,ReactionNow());
+		if(!slot) return nullptr; // au plafond, les morts suivantes restent en ragdoll natif
 		fallDir.z = 0.f;
 		DeathStyle ds = death ? *death : DeathStyle{};
 		if (!dying)
@@ -1900,7 +1937,14 @@ namespace
 	// Aucun objet Havok persistant, les deux corps recoivent des impulsions opposees.
 	V3 PointVelocity(UInt8* rb,V3 p)
 	{
+		if(At<UInt8>(rb,hk::kMotionType)==hk::kFixed) return {};
 		return Load3(rb,hk::kLinVelocity)+Cross(Load3(rb,hk::kAngVelocity),p-BodyCenter(rb));
+	}
+	bool ContactMotionKnown(UInt8* rb)
+	{
+		if(!rb) return false;
+		UInt8 t=At<UInt8>(rb,hk::kMotionType);
+		return hk::IsDynamic(t)||t==hk::kFixed||t==hk::kKeyframed;
 	}
 	V3 PointInvMass(UInt8* rb,V3 p,V3 axis)
 	{
@@ -1910,6 +1954,7 @@ namespace
 	}
 	bool SolvePointGrip(UInt8* hand,UInt8* other,V3 point,V3 error,float reach,float dt,V3& J)
 	{
+		if(!hand||!other||hand==other||!hk::IsDynamic(At<UInt8>(hand,hk::kMotionType))||!ContactMotionKnown(other)||!Finite(point)||!(dt>0.f&&dt<=0.05f)) return false;
 		float mass=MassOf(hand),g=Len(GravityOf(hand)); V3 gate;
 		V3 rel=PointVelocity(hand,point)-PointVelocity(other,point);
 		if(!GripImpulse(error,rel,reach,mass,g,dt,gate)) return false;
@@ -1962,8 +2007,7 @@ namespace
 		{ ReleaseGrip(grip,now); return false; }
 		J=J*m.armPower[s];
 		// Meme point monde : action/reaction sur un objet mobile.
-		if (!ApplyImpulse(h,J,at)) { ReleaseGrip(grip,now); return false; }
-		if (hk::IsDynamic(At<UInt8>(other,hk::kMotionType))) ApplyImpulse(other,J*-1.f,at);
+		if(!ApplyContactPair(h,other,J,at)) {ReleaseGrip(grip,now);return false;}
 		return true;
 	}
 
@@ -3792,21 +3836,40 @@ namespace
 	}
 	// Un candidat issu d'un coup non fatal ne vaut pas confirmation de la cause de mort.
 	bool FreshDeathCandidate(bool confirmed,DWORD elapsed) {return confirmed||elapsed<=200;}
+	int PendingPriority(const char* what,bool confirmed)
+	{
+		return what&&!strcmp(what,"Mort")?(confirmed?3:1):2;
+	}
+	PendingPush* SelectPendingSlot(PendingPush* list,int count,UInt32 id,void* target,const char* what,bool confirmed,bool noImpact,DWORD now)
+	{
+		PendingPush *empty=nullptr,*victim=nullptr;
+		int priority=PendingPriority(what,confirmed||noImpact),lowest=4;
+		for(int k=0;k<count;++k)
+		{
+			PendingPush& p=list[k];
+			if(!p.refID) {if(!empty) empty=&p;continue;}
+			if(p.refID==id&&p.ref==target&&p.what&&!strcmp(p.what,what))
+			{
+				// Un candidat non fatal ne remplace jamais une mort deja confirmee.
+				// Une mort sans impact peut etre precisee par OnHit dans sa fenetre initiale.
+				if(p.confirmedFatal&&!p.noImpact&&(!confirmed||noImpact)) return nullptr;
+				if(p.noImpact&&!confirmed&&!noImpact&&now-p.start>120) return nullptr;
+				return &p;
+			}
+			int rank=PendingPriority(p.what,p.confirmedFatal);
+			if(rank<=priority&&(rank<lowest||(rank==lowest&&victim&&now-p.start>now-victim->start)))
+			{victim=&p;lowest=rank;}
+		}
+		// Pas d'eviction d'une mort confirmee par un evenement de meme priorite.
+		return empty?empty:(lowest==3?nullptr:victim);
+	}
 	void QueuePush(void* target, const char* what, const char* bone, V3 J, V3 offset, V3 carry, const DeathStyle* death,const MuscleTask* snapshot=nullptr,bool noImpact=false,bool confirmedFatal=false)
 	{
-		PendingPush* slot = nullptr;
-		for (PendingPush& p : g_pending)
-		{
-			// nouveau coup sur le meme PNJ, de meme nature : on remplace (le dernier coup avant la mort est le bon)
-			if (p.refID == RefID(target) && p.ref==target && p.what && !strcmp(p.what, what)) { slot = &p; break; }
-			if (!slot && !p.refID) slot = &p;
-		}
-		if (!slot)
-		{
-			slot = &g_pending[0];
-			for (PendingPush& p : g_pending)
-				if (ReactionNow() - p.start > ReactionNow() - slot->start) slot = &p;
-		}
+		DWORD now=ReactionNow();
+		PendingPush* slot=SelectPendingSlot(g_pending,kMaxPending,RefID(target),target,what,confirmedFatal,noImpact,now);
+		if(!slot) return;
+		bool inheritConfirmation=slot->refID==RefID(target)&&slot->ref==target&&slot->what&&!strcmp(slot->what,what)&&
+			slot->noImpact&&slot->confirmedFatal&&now-slot->start<=120;
 		slot->refID = RefID(target);
 		slot->ref = target;
 		snprintf(slot->bone, sizeof(slot->bone), "%s", bone ? bone : "Bip01 Spine2");
@@ -3819,7 +3882,7 @@ namespace
 		slot->activationAttempted=false;
 		slot->hasSnapshot=snapshot!=nullptr;
 		slot->noImpact=noImpact;
-		slot->confirmedFatal=confirmedFatal||noImpact;
+		slot->confirmedFatal=confirmedFatal||noImpact||inheritConfirmation;
 		if(snapshot) slot->snapshot=*snapshot;
 	}
 
@@ -3859,8 +3922,11 @@ namespace
 			}
 			if(death&&p.noImpact&&waited<120) continue; // laisser OnHit fournir le profil exact
 			if (!death && dead) { p.refID = 0; continue; }
-			if(feedback && !p.activationAttempted)
+			if(feedback&&!p.activationAttempted)
 			{
+				bool active=false;
+				for(const MuscleTask& task:g_muscles) if(task.refID==p.refID&&task.ref==p.ref&&task.nativeTask&&now-task.start<=250) {active=true;break;}
+				if(!active) {p.refID=0;continue;}
 				p.activationAttempted=true;
 				if(!ActivateNativeFeedback(p.ref))
 				{
