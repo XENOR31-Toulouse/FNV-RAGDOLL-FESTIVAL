@@ -2,7 +2,15 @@
 
 Plugin xNVSE pour Fallout New Vegas : les PNJ **vivants** réagissent physiquement aux coups. Le mod est autonome : il remplace le mod Ragdolls (ne pas les activer ensemble). Conception : [docs/00-conception.md](docs/00-conception.md).
 
-État : version 0.24.0-alpha, **pas encore testée en jeu** (les calculs d'équilibre sont vérifiés hors du jeu par `test.cmd`). Les PNJ vivants restent ceux du jeu de base : tout se joue à leur mort, façon Euphoria, exagérée. Presque chaque mort (tir à la tête compris) commence par une **agonie debout** : ses jambes le portent en poussant sur le sol, il se retient, fait des pas pour se rattraper quand la balle ou son élan le déséquilibrent (point de capture), mouline des bras, regarde son tireur, porte la main à sa blessure, encaisse les balles suivantes (jambe touchée qui flanche, bras qui pend, dos qui plie). Il tombe quand il perd vraiment l'équilibre ou que ses forces sont parties, se protège en tombant, puis se tord au sol. Explosions, feu et courant ont leurs propres morts ; les créatures ont un modèle plus simple.
+État : version 0.25.0-alpha, **pas encore testée en jeu** (les calculs d'équilibre sont vérifiés hors du jeu par `test.cmd`). Les PNJ vivants restent ceux du jeu de base : tout se joue à leur mort, façon Euphoria, exagérée. Presque chaque mort (tir à la tête compris) commence par une **agonie debout** : ses jambes le portent en poussant sur le sol, il se retient, fait des pas pour se rattraper quand la balle ou son élan le déséquilibrent (point de capture), mouline des bras, regarde son tireur, porte la main à sa blessure, encaisse les balles suivantes (jambe touchée qui flanche, bras qui pend, dos qui plie). Il tombe quand il perd vraiment l'équilibre ou que ses forces sont parties, se protège en tombant, puis se tord au sol. Explosions, feu et courant ont leurs propres morts ; les créatures ont un modèle plus simple.
+
+## Nouveautés 0.25.0-alpha
+
+- Les créatures utilisent par défaut un profil de pattes, une estimation cinématique des appuis et des impulsions opposées entre le tronc et les membres porteurs. Le mode adaptatif ne réduit plus artificiellement la gravité des créatures sans réaction opposée. Les modèles sans pattes identifiées ou sans appuis estimés suffisants tombent normalement.
+- Le filtre de morphologie exclut les griffes issues de bras et évite de compter plusieurs doigts d'une même patte comme plusieurs appuis.
+- Conservation globale du moment linéaire et angulaire des actions musculaires étendue aux créatures entièrement dynamiques ; corrections vers les pattes porteuses lorsque celles-ci sont identifiées.
+- Le planificateur de pas expérimental distingue un rayon sans impact signalé d'un obstacle filtré ou d'une requête indisponible. Il refuse les trajectoires non vérifiées et essaie une cible alternative. Les rayons sont testés avec un monde simulé ; aucun nouveau hook natif.
+- Les appuis par défaut sont des estimations, non une preuve de contact ; `bContactSupport=1` avec `bTerrainAware=1` exige toujours les contacts natifs. Les anciennes réactions restent accessibles en désactivant bAdaptiveDeaths.
 
 ## Nouveautés 0.24.0-alpha
 

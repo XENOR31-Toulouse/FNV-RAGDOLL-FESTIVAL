@@ -19,8 +19,8 @@
 
 namespace
 {
-	constexpr UInt32 kPluginVersion = 24;            // pour xNVSE : entier qui augmente a chaque version publiee
-	constexpr const char* kVersionName = "0.24.0-alpha"; // pour les joueurs : version du paquet
+	constexpr UInt32 kPluginVersion = 25;            // pour xNVSE : entier qui augmente a chaque version publiee
+	constexpr const char* kVersionName = "0.25.0-alpha"; // pour les joueurs : version du paquet
 	constexpr const char* kPluginName = "NVReactiveRagdoll";
 
 	PluginHandle g_handle = 0xFFFFFFFF;
@@ -994,6 +994,25 @@ namespace
 			previous=v; mass=total; sampled=true;
 		}
 	};
+	// Observation cinematique des pattes sans acces aux contacts natifs.
+	// La stabilite verticale est seulement un indice d'appui, pas une preuve.
+	struct FootObservation
+	{
+		float previousVz,quiet;
+		bool sampled;
+		bool Observe(float vz,float gap,float below,float h,float g,float dt)
+		{
+			if(!std::isfinite(vz)||!std::isfinite(gap)||!std::isfinite(below)||!std::isfinite(h*g)||
+				!(h>0.f&&g>0.f&&dt>0.f&&dt<=0.05f))
+			{ *this=FootObservation{};return false; }
+			float speed=sqrtf(h*g);
+			bool falling=sampled&&vz-previousVz< -0.65f*g*dt;
+			bool candidate=sampled&&!falling&&fabsf(vz)<0.30f*speed&&gap<=0.30f*h&&below>=0.20f*h;
+			quiet=candidate?fminf(0.20f,quiet+dt):0.f;
+			previousVz=vz;sampled=true;
+			return quiet>=0.055f;
+		}
+	};
 	struct MuscleTask
 	{
 		UInt32 refID;    // 0 = case libre
@@ -1069,6 +1088,8 @@ namespace
 		UInt32 fatigueSignature;
 		V3 floorOffset[2];
 		bool floorTargetInitialized[2];
+		FootObservation creatureObservation[16];
+		float creatureProbeTime;
 	};
 	constexpr int kMaxMuscles = 24;
 	SInt32 KnockedState(void* actorRef); // plus bas
@@ -1100,18 +1121,42 @@ namespace
 		for(const char* p=text;*p;++p) if(!_strnicmp(p,token,len)) return true;
 		return false;
 	}
-	bool SupportLimbName(const char* name)
+	bool ExcludedSupportBranch(const char* name)
 	{
 		for(const char* token:{"tail","head","neck","jaw","wing","antenna","hand","arm","finger","pincer","tentacle"})
-			if(ContainsToken(name,token)) return false;
-		for(const char* token:{"foot","feet","paw","hoof","leg","toe","tars","ankle","claw"})
 			if(ContainsToken(name,token)) return true;
 		return false;
 	}
+	bool FootName(const char* name)
+	{
+		for(const char* token:{"foot","feet","paw","hoof","tars","ankle"})
+			if(ContainsToken(name,token)) return true;
+		return false;
+	}
+	bool SupportLimbName(const char* name)
+	{
+		if(ExcludedSupportBranch(name)) return false;
+		return FootName(name)||ContainsToken(name,"leg")||ContainsToken(name,"toe")||ContainsToken(name,"claw");
+	}
 	int SupportLimbs(const Body* b,int n,int chest,int* feet,int cap)
 	{
+		if(n<=0||n>kMaxBodies||cap<=0) return 0;
 		bool named[kMaxBodies]={}, hasDescendant[kMaxBodies]={};
-		for(int k=0;k<n;++k) named[k]=k!=chest&&SupportLimbName(b[k].name);
+		for(int k=0;k<n;++k)
+		{
+			if(k==chest||!SupportLimbName(b[k].name)) continue;
+			bool allowed=true,footAncestor=false,legAncestor=false;
+			for(int p=b[k].parent,guard=0;p>=0&&p<n&&guard<n&&p!=chest;p=b[p].parent,++guard)
+			{
+				if(ExcludedSupportBranch(b[p].name)) {allowed=false;break;}
+				footAncestor|=FootName(b[p].name);legAncestor|=ContainsToken(b[p].name,"leg");
+			}
+			bool digit=ContainsToken(b[k].name,"toe")||ContainsToken(b[k].name,"claw");
+			// Plusieurs doigts/griffe d'une meme patte ne sont pas plusieurs appuis.
+			if(digit&&footAncestor) allowed=false;
+			if(ContainsToken(b[k].name,"claw")&&!FootName(b[k].name)&&!legAncestor) allowed=false;
+			named[k]=allowed;
+		}
 		for(int k=0;k<n;++k) if(named[k])
 		{
 			for(int p=b[k].parent,guard=0;p>=0&&p<n&&guard<n;p=b[p].parent,++guard)
@@ -1134,12 +1179,13 @@ namespace
 		for(int j=0;j<count;++j)
 		{
 			int k=m.creatureFeet[j];
-			float h=c.z-BodyCenter(b[k].rb).z;
-			if(!std::isfinite(h)||h<=0.01f) continue;
+			V3 offset=c-BodyCenter(b[k].rb);float h=offset.z;
+			if(!Finite(offset)||h<=0.01f||h<0.18f*Len(offset)) continue;
 			m.creatureFeet[good++]=k; height+=h;
 		}
 		m.creatureFeetCount=good;
 		m.creatureHeight=good>=2?height/good:0.f;
+		m.creatureProbeTime=0.f;memset(m.creatureObservation,0,sizeof(m.creatureObservation));
 		if(g_cfg.verbose) Log("Profil creature %08X : %s, %d membres porteurs, hauteur %.2f",m.refID,MorphologyName(good),good,m.creatureHeight);
 		return good>=2&&m.creatureHeight>0.f;
 	}
@@ -1217,7 +1263,7 @@ namespace
 		m.poseSignature = BodySignature(b,n);
 		m.hasPose = n > 1;
 		m.h0 = 0.f;
-		if (!IsHumanoid(b, n)) return m.standingPose=m.hasPose && (!(g_cfg.creatureSupport&&g_cfg.terrainAware) || CaptureCreatureProfile(m,b,n));
+		if (!IsHumanoid(b, n)) return m.standingPose=m.hasPose && (!(g_cfg.adaptiveDeaths||(g_cfg.creatureSupport&&g_cfg.terrainAware)) || CaptureCreatureProfile(m,b,n));
 
 		int pelvis = FindBody(b, n, "Bip01 Pelvis"), chest = ChestOf(b, n), head = FindBody(b, n, "Bip01 Head");
 		int fl = FindBody(b, n, "Bip01 L Foot"), fr = FindBody(b, n, "Bip01 R Foot"), cl = FindBody(b, n, "Bip01 L Calf");
@@ -1663,52 +1709,66 @@ namespace
 		double ms=0.0, peak=0.0;
 		DWORD started=0;
 	} g_perf;
-	bool RaycastEnvironment(const Body* b, int n, UInt8* source, V3 a, V3 end, V3& hit, UInt8** hitBody = nullptr)
+	// Ne pas confondre absence de collision signalee, obstacle filtre et requete invalide.
+	// Seul Clear autorise la trajectoire horizontale du pas.
+	enum class RayState { Unavailable, Clear, Obstacle, Surface };
+	RayState ClassifyRayFraction(float fraction,bool hasBody)
 	{
+		if(!std::isfinite(fraction)||fraction<0.f||fraction>1.f) return RayState::Unavailable;
+		if(fraction==1.f) return hasBody?RayState::Unavailable:RayState::Clear;
+		return hasBody?RayState::Surface:RayState::Obstacle;
+	}
 #ifdef RR_TEST
-		(void)b; (void)n; (void)source; (void)a; (void)end; (void)hit; (void)hitBody;
-		return false; // aucun monde Havok dans le mannequin
+	using MockRay=RayState(*)(V3,V3,V3&,UInt8**);
+	MockRay g_mockRay=nullptr;
+#endif
+	RayState RaycastEnvironmentState(const Body* b,int n,UInt8* source,V3 a,V3 end,V3& hit,UInt8** hitBody=nullptr)
+	{
+		if(hitBody) *hitBody=nullptr;
+		if(!source||!Finite(a)||!Finite(end)||!std::isfinite(Len(end-a))||Len(end-a)<1e-5f) return RayState::Unavailable;
+#ifdef RR_TEST
+		(void)b;(void)n;
+		return g_mockRay?g_mockRay(a,end,hit,hitBody):RayState::Unavailable;
 #else
 		__try
 		{
-			void* tes = *(void**)terrain::kAddr_TES;
-			if (!tes || !At<void*>(source, hkworld::kWorldOfObject) || !std::isfinite(Len(end-a)) || Len(end-a) < 1e-5f) return false;
+			void* tes=*(void**)terrain::kAddr_TES;
+			if(!tes||!At<void*>(source,hkworld::kWorldOfObject)) return RayState::Unavailable;
 			if(g_cfg.performanceLog) ++g_perf.rays;
-			alignas(16) UInt8 ray[terrain::kRaySize] = {};
-			float* from = &At<float>(ray, terrain::kRayFrom);
-			float* to = &At<float>(ray, terrain::kRayTo);
-			from[0] = a.x; from[1] = a.y; from[2] = a.z;
-			to[0] = end.x; to[1] = end.y; to[2] = end.z;
-			At<UInt32>(ray, terrain::kRayFilter) =
-				(UInt32(At<UInt16>(source, hk::kGroup)) << 16) | terrain::kProjectileLayer;
-			At<float>(ray, terrain::kRayFraction) = 1.f;
-			At<UInt32>(ray, 0x44) = 0xFFFFFFFF;
-			At<UInt32>(ray, 0x50) = 0xFFFFFFFF;
-			((void*(__thiscall*)(void*, void*, UInt32))terrain::kAddr_CastRay)(tes, ray, 1);
-			float fraction = At<float>(ray, terrain::kRayFraction);
-			if (!(fraction >= 0.f && fraction < 1.f)) return false;
-			UInt8* cd = At<UInt8*>(ray, terrain::kRayCdBody);
-			if (!cd) return false;
-			for (int k = 0; k < 8; ++k)
+			alignas(16) UInt8 ray[terrain::kRaySize]={};
+			float* from=&At<float>(ray,terrain::kRayFrom),*to=&At<float>(ray,terrain::kRayTo);
+			from[0]=a.x;from[1]=a.y;from[2]=a.z;
+			to[0]=end.x;to[1]=end.y;to[2]=end.z;
+			At<UInt32>(ray,terrain::kRayFilter)=(UInt32(At<UInt16>(source,hk::kGroup))<<16)|terrain::kProjectileLayer;
+			At<float>(ray,terrain::kRayFraction)=1.f;
+			At<UInt32>(ray,0x44)=0xFFFFFFFF;At<UInt32>(ray,0x50)=0xFFFFFFFF;
+			((void*(__thiscall*)(void*,void*,UInt32))terrain::kAddr_CastRay)(tes,ray,1);
+			float fraction=At<float>(ray,terrain::kRayFraction);
+			UInt8* cd=At<UInt8*>(ray,terrain::kRayCdBody);
+			RayState result=ClassifyRayFraction(fraction,cd!=nullptr);
+			if(result!=RayState::Surface) return result;
+			for(int k=0;k<8;++k)
 			{
-				UInt8* parent = At<UInt8*>(cd, hk::kCdBodyParent);
-				if (!parent)
+				UInt8* parent=At<UInt8*>(cd,hk::kCdBodyParent);
+				if(!parent)
 				{
-					if (!IsSupportSurface(b, n, source, cd - hk::kCdBody)) return false;
-					hit = a + (end - a) * fraction;
-					if (!std::isfinite(Len(hit))) return false;
-					if (hitBody) *hitBody = cd - hk::kCdBody;
-					return true;
+					// Un acteur ou un objet inconnu n'est pas un appui, mais bloque tout de meme le passage.
+					if(!IsSupportSurface(b,n,source,cd-hk::kCdBody)) return RayState::Obstacle;
+					hit=a+(end-a)*fraction;
+					if(!Finite(hit)) return RayState::Unavailable;
+					if(hitBody) *hitBody=cd-hk::kCdBody;
+					return RayState::Surface;
 				}
-				cd = parent;
+				cd=parent;
 			}
-			return false;
+			return RayState::Obstacle;
 		}
-		__except (EXCEPTION_EXECUTE_HANDLER)
-		{
-			return false;
-		}
+		__except(EXCEPTION_EXECUTE_HANDLER) {return RayState::Unavailable;}
 #endif
+	}
+	bool RaycastEnvironment(const Body* b,int n,UInt8* source,V3 a,V3 end,V3& hit,UInt8** hitBody=nullptr)
+	{
+		return RaycastEnvironmentState(b,n,source,a,end,hit,hitBody)==RayState::Surface;
 	}
 
 	bool ProbeSurface(const Body* b, int n, UInt8* source, V3 p, float h0, float& z,UInt8** surface=nullptr)
@@ -1888,7 +1948,7 @@ namespace
 			float clearance=fmaxf(g_cfg.stepLift*h0,0.08f*h0+extra*0.35f);
 			float apex=fmaxf(p.z,start.z)+clearance;
 			V3 from={start.x,start.y,apex},to={p.x,p.y,apex},hit;
-			if(RaycastEnvironment(b,n,source,from,to,hit)) continue;
+			if(RaycastEnvironmentState(b,n,source,from,to,hit)!=RayState::Clear) continue;
 			landing=p; lift=clearance; return true;
 		}
 		return false;
@@ -2420,26 +2480,44 @@ namespace
 		if(inside) { nearest=p; return 0.f; }
 		return best;
 	}
-	bool CreatureContactSupport(MuscleTask& m,const Body* b,int n,int chest,float vital,float dt,bool* touched)
+	bool CreatureContactSupport(MuscleTask& m,const Body* b,int n,int chest,float vital,float dt,bool* touched,bool requireNative=true,bool* selected=nullptr)
 	{
 		if(m.creatureFeetCount<2||m.creatureHeight<=0.f||!m.hasPose||m.poseCount!=n||m.poseSignature!=BodySignature(b,n)) return false;
+		if(m.creatureFeetCount>16||!Dyn(b,chest)||!(dt>0.f)) return false;
 		bool supports[kMaxBodies]={};
 		float lowerMass=0.f,upperMass=0.f,total=0.f; V3 com={},vel={},points[16],supportV={};
 		int count=0; float base=0.f,h=m.creatureHeight;
 		V3 c=BodyCenter(b[chest].rb);
+		float g=Len(GravityOf(b[chest].rb)),t0=sqrtf(h/g);
+		if(!Finite(c)||!std::isfinite(h)||!std::isfinite(t0)||!(t0>0.f)) return false;
+		float low=1e30f;
+		for(int j=0;j<m.creatureFeetCount;++j)
+		{
+			int k=m.creatureFeet[j];
+			if(k>=0&&k<n&&Dyn(b,k))
+			{
+				float z=BodyCenter(b[k].rb).z;
+				if(std::isfinite(z)) low=fminf(low,z);
+			}
+		}
+		if(!requireNative) m.creatureProbeTime+=dt;
 		for(int j=0;j<m.creatureFeetCount;++j)
 		{
 			int k=m.creatureFeet[j];
 			if(k<0||k>=n||!Dyn(b,k)||supports[k]) continue;
 			V3 p=BodyCenter(b[k].rb);
-			if(c.z-p.z<0.20f*h || !FootHasFloor(b,n,b[k].rb,h)) continue;
+			if(!Finite(p)) continue;
+			bool grounded=requireNative?(c.z-p.z>=0.20f*h&&FootHasFloor(b,n,b[k].rb,h)):
+				m.creatureObservation[j].Observe(Load3(b[k].rb,hk::kLinVelocity).z,p.z-low,c.z-p.z,h,g,dt);
+			if(!grounded) continue;
 			float mass=MassOf(b[k].rb);
 			if(!(mass>0.f)||!Finite(p)) continue;
 			supports[k]=true; lowerMass+=mass;
 			points[count++]=p; base+=p.z; supportV=supportV+Load3(b[k].rb,hk::kLinVelocity);
 		}
 		int minContacts=m.creatureFeetCount>=5?3:m.creatureFeetCount>=3?2:1;
-		if(count<minContacts||!(lowerMass>0.f)) return false;
+		if(count<minContacts||!(lowerMass>0.f))
+			return !requireNative&&m.creatureProbeTime<0.12f; // observer sans pousser pendant la courte fenetre initiale
 		for(int k=0;k<n;++k) if(Dyn(b,k))
 		{
 			float mass=MassOf(b[k].rb); total+=mass;
@@ -2448,8 +2526,6 @@ namespace
 		}
 		if(!(upperMass>0.f&&total>0.f)||!Finite(com)||!Finite(vel)||!Finite(supportV)) return false;
 		com=com*(1.f/total); vel=vel*(1.f/total); supportV=supportV*(1.f/count); base/=count;
-		V3 gravity=GravityOf(b[chest].rb);
-		float g=Len(gravity),t0=sqrtf(h/g);
 		V3 cp=com+(vel-supportV)*t0; cp.z=0.f;
 		V3 closest; float d=FootprintDistance(cp,points,count,closest);
 		if(d>1.1f*h || c.z-base<0.35f*h) return false;
@@ -2469,8 +2545,21 @@ namespace
 		for(int k=0;k<n;++k) if(Dyn(b,k))
 		{
 			AddLinVel(b[k].rb,supports[k]?dv*-ratio:dv); touched[k]=true;
+			if(selected) selected[k]=supports[k];
 		}
 		return true;
+	}
+
+	// Echantillonner apres les muscles et la projection, avant le prochain pas Havok.
+	void RememberCreatureVelocities(MuscleTask& m,const Body* b,int n)
+	{
+		for(int j=0;j<m.creatureFeetCount&&j<16;++j)
+		{
+			int k=m.creatureFeet[j];
+			if(k<0||k>=n||!Dyn(b,k)) {m.creatureObservation[j]=FootObservation{};continue;}
+			float vz=Load3(b[k].rb,hk::kLinVelocity).z;
+			if(std::isfinite(vz)&&m.creatureObservation[j].sampled) m.creatureObservation[j].previousVz=vz;
+		}
 	}
 
 	// Feedback partiel : le moteur garde la main sur les parents animes. Ne jamais leur ecrire.
@@ -2838,6 +2927,8 @@ namespace
 			memset(m.armSegments,0,sizeof(m.armSegments)); memset(m.legSegments,0,sizeof(m.legSegments));
 			m.reflex=FallReflex{}; m.guardInitialized[0]=m.guardInitialized[1]=false;
 			m.floorTargetInitialized[0]=m.floorTargetInitialized[1]=false;
+			m.creatureFeetCount=0;m.creatureHeight=0.f;m.creatureProbeTime=0.f;
+			memset(m.creatureObservation,0,sizeof(m.creatureObservation));
 			CaptureLimbLengths(m,b,n);
 			if(m.death.upTime>age) { if(m.dying) m.duration-=m.death.upTime-age; m.death.upTime=age; m.stepFoot=-1; }
 		}
@@ -2958,7 +3049,8 @@ namespace
 		bool touched[kMaxBodies] = {};
 		InternalMotion internal={};
 		// Les saisies externes et les corps encore animes ne sont pas un systeme ferme.
-		bool conservative=m.dying&&g_cfg.adaptiveDeaths&&humanoid&&!(g_cfg.terrainAware&&g_cfg.braceEnvironment&&g_cfg.gripEnvironment);
+		bool conservative=m.dying&&g_cfg.adaptiveDeaths&&!(g_cfg.terrainAware&&g_cfg.braceEnvironment&&g_cfg.gripEnvironment);
+		bool creatureSupports[kMaxBodies]={};
 		if(conservative) internal.Capture(b,n);
 		int elem = m.death.element;
 		// projete par une explosion : tant qu'il vole vite, bras en moulinet et jambes qui pedalent
@@ -3059,13 +3151,19 @@ namespace
 					Log("Agonie de %08X : tombe apres %.1f s et %d pas (%s)", m.refID, age, m.steps, why);
 			}
 		}
-		else if (upright && !humanoid && g_cfg.creatureSupport && g_cfg.terrainAware)
+		else if(upright&&!humanoid&&((m.dying&&g_cfg.adaptiveDeaths)||(g_cfg.creatureSupport&&g_cfg.terrainAware)))
 		{
-			if (!CreatureContactSupport(m,b,n,chest,vital,dt,touched))
+			if(!CreatureContactSupport(m,b,n,chest,vital,dt,touched,g_cfg.creatureSupport&&g_cfg.terrainAware,creatureSupports))
 			{
 				if(m.dying) m.duration-=m.death.upTime-age;
-				m.death.upTime=age; upright=false;
+				m.death.upTime=age;upright=false;
+				if(g_cfg.verbose) Log("Agonie creature %08X : appuis perdus ou inconnus",m.refID);
 			}
+		}
+		else if(upright&&m.dying&&g_cfg.adaptiveDeaths)
+		{
+			// Pas de secours anti-gravite pour un squelette humain incomplet.
+			m.duration-=m.death.upTime-age;m.death.upTime=age;upright=false;
 		}
 		else if (upright)
 		{
@@ -3402,12 +3500,14 @@ namespace
 					if(Dyn(b,foot)&&Dyn(b,calf)) support[foot]=support[calf]=true;
 				}
 			}
+			else if(upright&&!humanoid) memcpy(support,creatureSupports,sizeof(support));
 			float g=Len(GravityOf(b[chest].rb));
 			float h=fmaxf(0.01f,m.bodyScale);
 			internal.Project(b,support,fmaxf(10.f*g*dt,0.65f*sqrtf(h*g)*dt*60.f),6.f*dt*60.f,touched);
 		}
 		for (int k = 0; k < n; ++k)
 			if (touched[k]) Wake(b[k].rb);
+		if(upright&&!humanoid&&g_cfg.adaptiveDeaths&&!(g_cfg.creatureSupport&&g_cfg.terrainAware)) RememberCreatureVelocities(m,b,n);
 		// Comparer au prochain pas la vitesse apres nos propres impulsions, pas avant.
 		if(adaptiveReflex&&m.reflex.sampled)
 		{
