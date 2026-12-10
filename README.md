@@ -8,6 +8,7 @@ Plugin xNVSE pour Fallout New Vegas : les PNJ **vivants** réagissent physiqueme
 
 - Gestion des combats chargés : une mort confirmée en attente de ragdoll n'est plus évincée par un impact spéculatif ou une réaction vivante. Une nouvelle mort peut remplacer une tâche vivante lorsque le plafond est atteint, mais ne coupe pas les morts déjà actives. Une activation de feedback natif sans tâche correspondante est abandonnée.
 - Saisies expérimentales : préparation des impulsions linéaires et angulaires des deux corps avant écriture ; pas d'application d'une demi-paire en cas de valeur numérique invalide. Les objets fixes ne transmettent pas une vitesse résiduelle artificielle.
+- Mode TerrainAware : équilibre des humains et créatures dans le référentiel des appuis réels (vitesse de translation et de rotation au point de contact). Les pas humains sur un même support mobile suivent des ancres locales, recalculées seulement après confirmation du contact. En cas de perte de support ou déplacement discontinu, le pas est annulé ; les pas vers un autre support mobile non suivi sont refusés.
 
 Le plafond d'acteurs reste inchangé. Aucun nouvel offset mémoire ni hook. La validation numérique ne garantit pas la sûreté d'une écriture native si les objets changent de durée de vie dans le moteur.
 
