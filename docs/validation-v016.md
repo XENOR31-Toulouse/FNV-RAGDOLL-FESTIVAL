@@ -4,7 +4,7 @@ Commencer avec le protocole 0.12 et toutes les nouvelles options a 0. Utiliser u
 
 | Option | Prerequis | Test |
 |---|---|---|
-| bNativeFeedback | General:bLivingReactions=1, bLivingBalance=1 ; RagdollAnim:bRagdollFeedback=1 si necessaire | Sur un humain vivant, coups moderes. Journal "Feedback natif", F8 pour les os dynamiques. Un profil de feedback incomplet peut laisser les jambes animees. Verifier le retour naturel a la marche/combat. |
+| bNativeFeedback | General:bLivingReactions=1, bLivingBalance=1 ; RagdollAnim:bRagdollFeedback=1 si necessaire | Sur un humain vivant, coups moderes. Journal "Feedback natif", F8 pour les os dynamiques. Un profil de feedback incomplet peut laisser les jambes animees : le controleur partiel ne modifie que les os dynamiques. Verifier le retour naturel a la marche/combat. |
 | bHavokClock | Aucun, commencer sans les autres options | Comparer 30/60/120 FPS, VATS, changements de cellule et pause. Si les reactions se figent, couper l'option ; le temps PSI et le thread doivent etre valides en jeu. |
 | bGripEnvironment | Stand:bTerrainAware=1, bBraceEnvironment=1 | Chute contre rambarde ou meuble. Accroche uniquement apres contact, maximum 450 ms, lache si surcharge/extension ou contact perdu ; pas de suspension infinie. |
 | bRecoveryAssist | General:bLivingReactions=1, Stand:bTerrainAware=1 | Renversement non fatal ; mains et pieds se preparent au relever. Le moteur peut reprendre ses animations avant la fin. Ne jamais bloquer le personnage au sol. |

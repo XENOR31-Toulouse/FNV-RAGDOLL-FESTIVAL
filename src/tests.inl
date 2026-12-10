@@ -362,6 +362,19 @@ int main()
 		Check(ChooseRecovery(8.f,0.8f,0.f,10.f,T0,true,false)==RecoveryStage::Handoff,"relever : rend la main",4.f);
 	}
 
+	// 22. feedback partiel : ne modifie pas un parent anime, meme si l'enfant est dynamique.
+	{
+		Dummy d;
+		d.m.hasPose=true; d.m.poseCount=6; d.m.poseSignature=BodySignature(d.b,6);
+		for(int k=0;k<6;++k) d.m.pose[k]=RotOf(d.body[k].mem);
+		for(int k=0;k<6;++k) At<UInt8>(d.body[k].mem,hk::kMotionType)=hk::kKeyframed;
+		At<UInt8>(d.body[1].mem,hk::kMotionType)=hk::kBox;
+		SetRot(d.body[1],AxisAngle({0,0,1},0.5f));
+		int done=UpdatePartialFeedback(d.m,d.b,6,dt);
+		Check(done==1 && Len(Load3(d.body[1].mem,hk::kAngVelocity))>0.f,"feedback : membre dynamique pilote",float(done));
+		Check(Len(Load3(d.body[0].mem,hk::kAngVelocity))==0.f,"feedback : parent anime inchange",0.f);
+	}
+
 	// Pour information (pas un test) : ce qu'il fait selon la force de la poussee, sur 5 secondes
 	printf("\nPoussee (x h0/T0)  ->  resultat sur 5 s\n");
 	for (float push : {0.1f, 0.2f, 0.4f, 0.6f, 0.9f, 1.3f, 1.8f})

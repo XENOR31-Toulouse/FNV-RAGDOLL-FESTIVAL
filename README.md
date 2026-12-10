@@ -7,7 +7,7 @@ Plugin xNVSE pour Fallout New Vegas : les PNJ **vivants** réagissent physiqueme
 ## Nouveautés 0.16.0-alpha (expérimentales)
 
 Cinq options désactivées par défaut, activables dans le MCM :
-- `General:bNativeFeedback` : activation du feedback natif via le contrôleur du moteur, uniquement si son profil est disponible et activé. Capture de la pose avant la transition, attente bornée des os dynamiques, repli vers les animations natives. Exige bLivingReactions et bLivingBalance.
+- `General:bNativeFeedback` : activation du feedback natif via le contrôleur du moteur, uniquement si son profil est disponible et activé. Capture de la pose avant la transition, activation différée sur la boucle principale, attente bornée des os dynamiques. Les membres dynamiques peuvent suivre la pose locale sans écrire dans leurs parents animés. Exige bLivingReactions et bLivingBalance.
 - `General:bRecoveryAssist` : préparation physique du relèvement des humains vivants, pieds et mains vers les appuis, bassin aidé si contact réel. Le jeu reste maître du passage en animation de relèvement. Exige bLivingReactions et bTerrainAware.
 - `Stand:bGripEnvironment` : ressort d'accroche souple sur un objet retrouvé dans les contacts, réaction opposée sur un objet mobile, rupture en force/extension/durée. Exige bTerrainAware et bBraceEnvironment. Pas de contrainte Havok persistante, pas de verrouillage des doigts.
 - `Stand:bHavokClock` : échantillonnage du temps PSI de simulation du monde de chaque ragdoll ; pas de double mise à jour si la simulation n'avance pas. Ce n'est pas encore un hook sur chaque sous-pas.
