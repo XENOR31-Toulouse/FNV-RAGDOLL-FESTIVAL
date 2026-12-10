@@ -1062,6 +1062,7 @@ namespace
 		bool guardInitialized[2];
 		float protectionBlend;
 		float floorBlend;
+		bool balanceGrounded[2]; // contacts estimes avant nos impulsions
 	};
 	constexpr int kMaxMuscles = 24;
 	SInt32 KnockedState(void* actorRef); // plus bas
@@ -1847,6 +1848,7 @@ namespace
 	bool BalanceHumanoid(MuscleTask& m, const Body* b, int n, int chest, int pelvis, float age, float dt, float vital,
 		DWORD now, bool* touched, const char*& why)
 	{
+		m.balanceGrounded[0]=m.balanceGrounded[1]=false;
 		static const char* kFoot[2] = {"Bip01 L Foot", "Bip01 R Foot"};
 		static const char* kCalf[2] = {"Bip01 L Calf", "Bip01 R Calf"};
 		int foot[2], calf[2];
@@ -1897,6 +1899,7 @@ namespace
 			grounded[s] = s != m.stepFoot && pel.z - fp[s].z > 0.3f * h0 && fabsf(vz) < 0.8f * h0 / T0;
 			if (grounded[s] && g_cfg.terrainAware)
 				grounded[s] = FootHasFloor(b, n, b[foot[s]].rb, h0);
+			m.balanceGrounded[s]=grounded[s];
 			if (!grounded[s]) continue;
 			++ng;
 			base += fp[s].z;
@@ -2499,7 +2502,7 @@ namespace
 			{
 				const Entry& e=before[k];V3 r=e.pos-center;
 				for(int j=0;j<3;++j)
-					tensor[j]=tensor[j]+e.inertia[j]+Cross(Cross(axes[j],r),r*-1.f)*e.mass;
+					tensor[j]=tensor[j]+e.inertia[j]+Cross(r,Cross(axes[j],r))*e.mass;
 			}
 			// I_orbital*w = r x (w x r).
 			V3 omega={};
@@ -2851,6 +2854,14 @@ namespace
 			}
 		}
 
+		bool adaptiveCoordination=m.dying&&g_cfg.adaptiveDeaths&&humanoid&&elem==kElem_None&&!m.death.explosion;
+		if(adaptiveCoordination)
+		{
+			m.protectionBlend=BlendBehavior(m.protectionBlend,!upright&&!writhing?1.f:0.f,dt,10.f);
+			m.floorBlend=BlendBehavior(m.floorBlend,writhing?1.f:0.f,dt,8.f);
+		}
+		else m.protectionBlend=m.floorBlend=0.f;
+
 		// 7. au sol (writhe) : toutes les fWritheTimer s, les mains changent d'endroit pres du ventre, les jambes se
 		//    replient ; une creature agite doucement le bout de ses membres
 		if (writhing && now >= m.nextFlail)
@@ -2886,7 +2897,7 @@ namespace
 					if(Len(offset)<=radius) continue; // ne pas etendre une jambe deja repliee
 					target=pel+Norm(offset)*radius;
 				}
-				PullHand(b, k, pelvis, target, strength * g_cfg.writhePull, dt);
+				PullHand(b,k,pelvis,target,strength*g_cfg.writhePull*(adaptiveCoordination?m.floorBlend:1.f),dt);
 				touched[k] = touched[pelvis] = true;
 			}
 		}
@@ -2898,13 +2909,6 @@ namespace
 		//    de l'agonie les genoux plient et il s'affaisse. La jambe qui fait un pas est relachee. Pendant la chute,
 		//    une petite part de la pose reste (fFallPose). Sinon : simple raideur (la rotation relative est freinee).
 		//    L'effort est partage entre les deux os selon leur inertie : rien ne tourne « tout seul ».
-		bool adaptiveCoordination=m.dying&&g_cfg.adaptiveDeaths&&humanoid&&elem==kElem_None&&!m.death.explosion;
-		if(adaptiveCoordination)
-		{
-			m.protectionBlend=BlendBehavior(m.protectionBlend,!upright&&!writhing?1.f:0.f,dt,10.f);
-			m.floorBlend=BlendBehavior(m.floorBlend,writhing?1.f:0.f,dt,8.f);
-		}
-		else m.protectionBlend=m.floorBlend=0.f;
 		bool posing = m.hasPose && m.poseCount == n && m.poseSignature == BodySignature(b,n) && !writhing && !flying && elem == kElem_None && g_cfg.pose;
 		float poseScale = upright ? 0.25f + 0.75f * vital : (m.dying ? g_cfg.fallPose * strength : m.livePose ? 0.35f*strength : 0.f);
 		// il regarde celui qui lui tire dessus (pas apres une balle dans la tete)
@@ -3112,16 +3116,13 @@ namespace
 			{
 				const char* feet[2]={"Bip01 L Foot","Bip01 R Foot"};
 				const char* calves[2]={"Bip01 L Calf","Bip01 R Calf"};
-				float h=m.h0,g=Len(GravityOf(b[chest].rb));
-				V3 pel=BodyCenter(b[pelvis].rb);
+				// Reutiliser l'appui AVANT nos impulsions : un pied pousse vers le sol
+				// ne doit pas etre reclassifie comme en vol par notre propre controleur.
 				for(int s=0;s<2;++s)
 				{
+					if(!m.balanceGrounded[s]||s==m.stepFoot) continue;
 					int foot=FindBody(b,n,feet[s]),calf=FindBody(b,n,calves[s]);
-					if(!Dyn(b,foot)||!Dyn(b,calf)||s==m.stepFoot) continue;
-					V3 p=BodyCenter(b[foot].rb);
-					bool grounded=pel.z-p.z>0.3f*h&&fabsf(Load3(b[foot].rb,hk::kLinVelocity).z)<0.8f*sqrtf(h*g);
-					if(grounded&&g_cfg.terrainAware) grounded=FootHasFloor(b,n,b[foot].rb,h);
-					if(grounded) support[foot]=support[calf]=true;
+					if(Dyn(b,foot)&&Dyn(b,calf)) support[foot]=support[calf]=true;
 				}
 			}
 			float g=Len(GravityOf(b[chest].rb));

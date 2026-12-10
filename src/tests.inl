@@ -600,6 +600,13 @@ int main()
 		Check(BlendBehavior(a,0.f,0.02f,10.f)<a,"transition : relachement progressif",a);
 	}
 
+	// 40. l'appui retenu pour la correction est l'appui lu avant les impulsions.
+	{
+		Dummy d; bool touched[kMaxBodies]={}; const char* why="";
+		bool ok=BalanceHumanoid(d.m,d.b,6,1,0,0.f,dt,1.f,1000,touched,why);
+		Check(ok&&d.m.balanceGrounded[0]&&d.m.balanceGrounded[1],"appui : instantane avant les impulsions",1.f);
+	}
+
 	// Pour information (pas un test) : ce qu'il fait selon la force de la poussee, sur 5 secondes
 	printf("\nPoussee (x h0/T0)  ->  resultat sur 5 s\n");
 	for (float push : {0.1f, 0.2f, 0.4f, 0.6f, 0.9f, 1.3f, 1.8f})
