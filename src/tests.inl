@@ -1227,6 +1227,74 @@ int main()
 			"pas controleur : abandon si la jambe porteuse lache",0.f);
 	}
 
+	// 80. Contrepoids : depend de l'observation, pas d'une phase temporelle libre.
+	{
+		BalanceArmObservation a={{0,0,1},{},{},{},10.f,1.f,0.f,true};
+		Check(BalanceArmDemand(a,false)==0.f&&BalanceArmDemand(a,true)>=0.45f,
+			"bras equilibre : repos et engagement du pas",0.f);
+		a.angular={0,0,5};
+		Check(BalanceArmDemand(a,false)==0.f,"bras equilibre : pas de faux desequilibre en lacet pur",0.f);
+		a.angular={0,2,0};
+		Check(BalanceArmDemand(a,false)>0.7f,"bras equilibre : rotation du tronc detectee",BalanceArmDemand(a,false));
+		a.angular={};a.velocity={8,0,0};
+		Check(BalanceArmDemand(a,false)>0.5f,"bras equilibre : vitesse relative detectee",BalanceArmDemand(a,false));
+		a.velocity={};a.spine=Norm(V3{0.6f,0,0.8f});
+		Check(BalanceArmDemand(a,false)>0.6f,"bras equilibre : inclinaison detectee",BalanceArmDemand(a,false));
+		a.spine={0,0,1};a.imbalance=0.8f;
+		Check(BalanceArmDemand(a,false)>=0.8f,"bras equilibre : point de capture prioritaire",BalanceArmDemand(a,false));
+		a.valid=false;
+		Check(BalanceArmDemand(a,true)==0.f,"bras equilibre : observation invalide refusee",0.f);
+	}
+	// 81. Cibles bornees et symetriques, puis coordination avec le pas et le tronc.
+	{
+		BalanceArmObservation a={{0,0,1},{},{},{},10.f,1.f,0.f,true};
+		V3 left,right,baseL,baseR;
+		bool ok=BalanceArmGoal(a,{-1,0,0},{0,1,0},0,-1,{},0.f,0.f,2.f,left)&&
+			BalanceArmGoal(a,{1,0,0},{0,1,0},1,-1,{},0.f,0.f,2.f,right);
+		Check(ok&&fabsf(left.x+right.x)<1e-6f&&fabsf(left.y-right.y)<1e-6f&&fabsf(left.z-right.z)<1e-6f,
+			"bras equilibre : cibles de repos symetriques",left.z);
+		BalanceArmGoal(a,{-1,0,0},{0,1,0},0,-1,{},0.f,0.8f,2.f,baseL);
+		BalanceArmGoal(a,{1,0,0},{0,1,0},1,-1,{},0.f,0.8f,2.f,baseR);
+		ok=BalanceArmGoal(a,{-1,0,0},{0,1,0},0,0,{0,5,0},0.5f,0.8f,2.f,left)&&
+			BalanceArmGoal(a,{1,0,0},{0,1,0},1,0,{0,5,0},0.5f,0.8f,2.f,right);
+		Check(ok&&left.y<baseL.y-0.1f&&right.y>baseR.y+0.1f,"bras equilibre : alternance opposee a la jambe mobile",right.y-left.y);
+		V3 reversed;
+		Check(BalanceArmGoal(a,{1,0,0},{0,1,0},1,1,{0,5,0},0.5f,0.8f,2.f,reversed)&&reversed.y<baseR.y,
+			"bras equilibre : alternance inverse au changement de jambe",reversed.y);
+		V3 start,end;
+		Check(BalanceArmGoal(a,{1,0,0},{0,1,0},1,0,{0,5,0},0.f,0.8f,2.f,start)&&
+			BalanceArmGoal(a,{1,0,0},{0,1,0},1,0,{0,5,0},1.f,0.8f,2.f,end)&&
+			Len(start-baseR)<1e-6f&&Len(end-baseR)<1e-6f,"bras equilibre : pas de saut aux bornes du pas",Len(end-baseR));
+		a.angular={0,2,0};
+		Check(BalanceArmGoal(a,{1,0,0},{0,1,0},1,-1,{},0.f,0.8f,2.f,right)&&right.z<baseR.z,
+			"bras equilibre : geste sensible au sens de rotation",right.z);
+		a.angular={0,-2,0};
+		Check(BalanceArmGoal(a,{1,0,0},{0,1,0},1,-1,{},0.f,0.8f,2.f,right)&&right.z>baseR.z,
+			"bras equilibre : geste inverse quand le tronc tourne inversement",right.z);
+		a.capture={100,0,0};a.imbalance=1.f;a.angular={0,100,0};
+		Check(BalanceArmGoal(a,{1,0,0},{0,1,0},1,0,{-100,0,0},0.5f,1.f,2.f,right)&&
+			right.x>0.f&&Len(right)<=1.8601f,"bras equilibre : portee et cote anatomique bornes",Len(right));
+		Check(BalanceArmGoal(a,{},{0,1,0},1,-1,{},0.f,1.f,2.f,right)&&right.x>0.f&&
+			!BalanceArmGoal(a,{},{},1,-1,{},0.f,1.f,2.f,left),"bras equilibre : repli anatomique ou abandon",right.x);
+		a.valid=false;
+		Check(!BalanceArmGoal(a,{1,0,0},{0,1,0},1,-1,{},0.f,1.f,2.f,right),
+			"bras equilibre : aucune cible depuis un echantillon invalide",0.f);
+	}
+	// 82. Observation integree au controleur et reinitialisation.
+	{
+		Dummy d;d.m.dying=true;
+		AddAngVel(d.body[0].mem,{0,1,0});AddAngVel(d.body[1].mem,{0,1,0});
+		bool touched[kMaxBodies]={};const char* why="";
+		bool ok=BalanceHumanoid(d.m,d.b,6,1,0,0.1f,dt,1.f,1000,touched,why);
+		Check(ok&&d.m.balanceArmSample.valid&&Len(d.m.balanceArmSample.angular-V3{0,1,0})<1e-5f&&
+			Len(Load3(d.body[1].mem,hk::kAngVelocity)-d.m.balanceArmSample.angular)>1e-3f,
+			"bras equilibre : mesure avant rappel angulaire du tronc",d.m.balanceArmSample.angular.y);
+		d.m.balanceArmDemand=0.8f;d.m.balanceArmInitialized[0]=d.m.balanceArmInitialized[1]=true;
+		ResetMotionObservations(d.m,1001);
+		Check(!d.m.balanceArmSample.valid&&d.m.balanceArmDemand==0.f&&!d.m.balanceArmInitialized[0]&&!d.m.balanceArmInitialized[1],
+			"bras equilibre : remise a zero apres discontinuite",0.f);
+	}
+
 	// Pour information (pas un test) : ce qu'il fait selon la force de la poussee, sur 5 secondes
 	printf("\nPoussee (x h0/T0)  ->  resultat sur 5 s\n");
 	for (float push : {0.1f, 0.2f, 0.4f, 0.6f, 0.9f, 1.3f, 1.8f})

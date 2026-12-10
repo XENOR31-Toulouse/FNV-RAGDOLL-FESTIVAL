@@ -19,8 +19,8 @@
 
 namespace
 {
-	constexpr UInt32 kPluginVersion = 32;            // pour xNVSE : entier qui augmente a chaque version publiee
-	constexpr const char* kVersionName = "0.32.0-alpha"; // pour les joueurs : version du paquet
+	constexpr UInt32 kPluginVersion = 33;            // pour xNVSE : entier qui augmente a chaque version publiee
+	constexpr const char* kVersionName = "0.33.0-alpha"; // pour les joueurs : version du paquet
 	constexpr const char* kPluginName = "NVReactiveRagdoll";
 
 	PluginHandle g_handle = 0xFFFFFFFF;
@@ -1066,6 +1066,13 @@ namespace
 		UInt8* surface;
 		V3 localStart,localTarget;
 	};
+	// Observation avant les impulsions du controleur de marche.
+	struct BalanceArmObservation
+	{
+		V3 spine,angular,velocity,capture;
+		float h,t0,imbalance;
+		bool valid;
+	};
 	struct MuscleTask
 	{
 		UInt32 refID;    // 0 = case libre
@@ -1154,6 +1161,10 @@ namespace
 		float recoveryStable;
 		float elementClock;
 		UInt32 geometrySignature;
+		BalanceArmObservation balanceArmSample;
+		float balanceArmDemand;
+		V3 balanceArmOffset[2]; // dans le repere du tronc
+		bool balanceArmInitialized[2];
 	};
 	constexpr int kMaxMuscles = 24;
 	SInt32 KnockedState(void* actorRef); // plus bas
@@ -2138,6 +2149,8 @@ namespace
 		m.floor.quiet=m.floor.unstable=0.f;m.floor.sampled=m.floor.active=false;
 		m.stepFoot=-1;m.stepAnchor={};m.lastStepEnd=now;m.nextStepProbe=now+120;
 		m.airTime=0.f;m.recoveryStable=0.f;
+		m.balanceArmSample={};m.balanceArmDemand=0.f;
+		m.balanceArmInitialized[0]=m.balanceArmInitialized[1]=false;
 		m.creatureProbeTime=0.f;
 		memset(m.creatureObservation,0,sizeof(m.creatureObservation));
 		m.predictedImpactValid=false;m.nextImpactProbe=0;
@@ -2396,6 +2409,7 @@ namespace
 		DWORD now, bool* touched, const char*& why)
 	{
 		m.balanceGrounded[0]=m.balanceGrounded[1]=false;
+		m.balanceArmSample={};
 		static const char* kFoot[2] = {"Bip01 L Foot", "Bip01 R Foot"};
 		static const char* kCalf[2] = {"Bip01 L Calf", "Bip01 R Calf"};
 		int foot[2], calf[2];
@@ -2572,6 +2586,13 @@ namespace
 		V3 ed = {cp.x - closest.x, cp.y - closest.y, 0.f};
 		if (Len(ed) > 1e-4f) m.errDir = Norm(ed);
 		m.imbalance = Clamp((d - zone) / (0.5f * h0), 0.f, 1.f);
+		if(adaptive)
+		{
+			V3 spine=Norm(BodyCenter(b[chest].rb)-pel);
+			V3 angular=(Load3(b[chest].rb,hk::kAngVelocity)+Load3(b[pelvis].rb,hk::kAngVelocity))*0.5f;
+			m.balanceArmSample={spine,angular,relativeCOM,ed,h0,T0,m.imbalance,
+				Len(spine)>0.5f&&Finite(angular)&&Finite(relativeCOM)&&Finite(ed)};
+		}
 
 		if (m.stepFoot < 0 && d > zone && vital > 0.15f && now - m.lastStepEnd > 60 && now>=m.nextStepProbe)
 		{
@@ -3046,6 +3067,53 @@ namespace
 	{
 		float alpha=1.f-expf(-(12.f+9.f*Unit(pulse))*fmaxf(0.f,dt));
 		return previous+(desired-previous)*Unit(alpha);
+	}
+	// Intensite de la reponse des bras a une perte d'equilibre observee,
+	// sans oscillateur autonome. Les vitesses sont normalisees par h et T0.
+	bool ValidBalanceArms(const BalanceArmObservation& a)
+	{
+		return a.valid&&Finite(a.spine)&&Finite(a.angular)&&Finite(a.velocity)&&Finite(a.capture)&&
+			std::isfinite(a.h)&&std::isfinite(a.t0)&&std::isfinite(a.imbalance)&&a.h>0.f&&a.t0>0.f;
+	}
+	float BalanceArmDemand(const BalanceArmObservation& a,bool stepping)
+	{
+		if(!ValidBalanceArms(a)) return 0.f;
+		float tilt=Unit((Len(Flat(a.spine))-0.06f)/0.50f);
+		float spin=Unit((Len(Flat(a.angular))*a.t0-0.12f)/1.20f);
+		float drift=Unit((Len(Flat(a.velocity))*a.t0/a.h-0.12f)/0.75f);
+		return fmaxf(Unit(a.imbalance),fmaxf(0.75f*tilt,fmaxf(0.8f*spin,fmaxf(0.65f*drift,stepping?0.45f:0.f))));
+	}
+	// Geste de contrepoids : la main prend une partie du mouvement de rotation
+	// du tronc, et les bras alternent avec la jambe mobile. C'est une cible
+	// musculaire, pas une annulation de moment angulaire ni une animation imposee.
+	bool BalanceArmGoal(const BalanceArmObservation& a,V3 out,V3 forward,int side,int stepFoot,
+		V3 stepTravel,float phase,float demand,float reach,V3& offset)
+	{
+		offset={};
+		if(!ValidBalanceArms(a)||!Finite(out)||!Finite(forward)||!Finite(stepTravel)||
+			!std::isfinite(phase)||!std::isfinite(demand)||!std::isfinite(reach)||reach<=0.f||side<0||side>1) return false;
+		const V3 up={0,0,1};
+		out=Norm(Flat(out));forward=Norm(Flat(forward));
+		float sign=side?1.f:-1.f;
+		if(Len(out)<0.5f) out=Norm(Cross(forward,up))*sign;
+		if(Len(out)<0.5f) return false;
+		forward=Norm(Cross(up,out))*sign;
+		float risk=Unit(demand);
+		V3 neutral=out*(0.24f+0.42f*risk)+forward*0.10f+up*(-0.60f+0.49f*risk);
+		V3 rotation=LimitOffset(Flat(a.angular)*a.t0,1.2f);
+		V3 v=neutral+Cross(rotation,neutral)*(0.55f*risk);
+		v=v-Norm(Flat(a.capture))*(0.20f*Unit(a.imbalance));
+		if(stepFoot>=0&&stepFoot<2)
+		{
+			float u=Unit(phase),travel=Unit(Len(Flat(stepTravel))/(0.45f*a.h));
+			float swing=0.34f*4.f*u*(1.f-u)*travel*(side==stepFoot?-1.f:1.f);
+			v=v+Norm(Flat(stepTravel))*swing;
+		}
+		// Eviter une cible qui traverse le thorax et laisser une marge de flexion.
+		float lateral=Dot(v,out);
+		if(lateral<0.08f) v=v+out*(0.08f-lateral);
+		offset=LimitOffset(v,0.93f)*reach;
+		return Finite(offset);
 	}
 	// Une cible intermediaire a deux segments : conserver le cote de flexion
 	// deja present si le membre est franchement plie. Ne pas imposer de pose articulaire.
@@ -3901,6 +3969,24 @@ namespace
 		}
 		else m.headDriveLocal={};
 		int wound=m.death.grab?FindBody(b,n,m.death.wound):-1;
+		bool adaptiveArms=adaptiveCoordination&&m.dying&&upright&&legs;
+		bool balanceArmsActive=adaptiveArms&&g_cfg.balanceArms>0.f&&ValidBalanceArms(m.balanceArmSample);
+		if(balanceArmsActive)
+			m.balanceArmDemand=BlendBehavior(m.balanceArmDemand,BalanceArmDemand(m.balanceArmSample,m.stepFoot>=0),dt,10.f);
+		else
+		{
+			m.balanceArmDemand=0.f;
+			m.balanceArmInitialized[0]=m.balanceArmInitialized[1]=false;
+		}
+		float armAuthority[2]={};
+		if(balanceArmsActive)
+		{
+			for(int side=0;side<2;++side)
+			{
+				if(wound>=0&&side==m.death.grabHand) {m.balanceArmInitialized[side]=false;continue;}
+				armAuthority[side]=m.balanceArmDemand*Unit(g_cfg.balanceArms/0.6f)*ArmCapacity(m,side)*vital;
+			}
+		}
 		bool flinch=now<m.flinchUntil;
 		for (int k = 0; k < n; ++k)
 		{
@@ -3926,7 +4012,7 @@ namespace
 				{
 					bool reachingWound=arm&&side>=0&&wound>=0&&side==m.death.grabHand&&g_cfg.grabPull>0.f;
 					authority=PoseAuthority(arm,leg,m.protectionBlend,stepping,g_cfg.stepLegRelax,reachingWound,
-						upright?m.imbalance:0.f);
+						upright?(adaptiveArms?(side>=0&&arm?armAuthority[side]:0.f):m.imbalance):0.f);
 				}
 				else if(stepping) authority.spring=g_cfg.stepLegRelax;
 				mul*=authority.spring;
@@ -3950,6 +4036,11 @@ namespace
 				float damp = headPart ? ((m.death.headWound && (upright||adaptiveCoordination)) ? 0.03f : g_cfg.neckDamping) : g_cfg.jointDamping;
 				if (elem == kElem_Shock) damp *= 2.f; // muscles contractes par le courant
 				damp *= strength;
+				if(balanceArmsActive&&IsArmBone(nm))
+				{
+					int side=SideOf(nm);
+					if(side>=0) damp*=1.f-0.25f*Unit(armAuthority[side]);
+				}
 				if(fatigueActive) damp*=FatigueAvailability(m.jointFatigue[k]);
 				if (damp > 0.9f) damp = 0.9f;
 				damp = 1.f - powf(1.f - damp, dt * 60.f); // reglage donne pour 60 images/s, meme effet a tout framerate
@@ -4040,6 +4131,30 @@ namespace
 					V3 anterior=Norm(ToWorld(b[chest].rb,m.chestForwardLocal));
 					target=GroundHandTarget(sh,chestPos,pel,anterior,m.reach,floorDrive[s]);
 					pull*=floorDrive[s].effort;
+				}
+			}
+			else if (upright&&adaptiveArms)
+			{
+				target=BodyCenter(b[hand].rb);
+				pull=0.f;
+				if(balanceArmsActive)
+				{
+					V3 desired={};
+					float phase=m.stepFoot>=0&&m.stepDur>0.f?Unit(AdaptiveStepElapsed(m.stepStarted,now)/m.stepDur):0.f;
+					if(BalanceArmGoal(m.balanceArmSample,sh-chestPos,ToWorld(b[chest].rb,m.chestForwardLocal),
+						s,m.stepFoot,m.stepTarget-m.stepStart,phase,m.balanceArmDemand,m.reach,desired))
+					{
+						V3 local=ToLocal(b[chest].rb,desired);
+						if(!m.balanceArmInitialized[s])
+						{
+							m.balanceArmOffset[s]=ToLocal(b[chest].rb,LimitOffset(target-sh,m.reach));
+							m.balanceArmInitialized[s]=true;
+						}
+						m.balanceArmOffset[s]=SmoothGuard(m.balanceArmOffset[s],local,dt,m.balanceArmDemand);
+						target=sh+ToWorld(b[chest].rb,m.balanceArmOffset[s]);
+						pull=strength*g_cfg.balanceArms*vital*(0.25f+1.15f*m.balanceArmDemand);
+					}
+					else m.balanceArmInitialized[s]=false;
 				}
 			}
 			else if (upright)

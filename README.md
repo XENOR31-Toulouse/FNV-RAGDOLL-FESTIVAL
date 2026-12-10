@@ -2,7 +2,13 @@
 
 Plugin xNVSE pour Fallout New Vegas : les PNJ **vivants** réagissent physiquement aux coups. Le mod est autonome : il remplace le mod Ragdolls (ne pas les activer ensemble). Conception : [docs/00-conception.md](docs/00-conception.md).
 
-État : version 0.32.0-alpha, **pas encore testée en jeu** (les calculs d'équilibre sont vérifiés hors du jeu par `test.cmd`). Les PNJ vivants restent ceux du jeu de base : tout se joue à leur mort, façon Euphoria, exagérée. Presque chaque mort (tir à la tête compris) commence par une **agonie debout** : ses jambes le portent en poussant sur le sol, il se retient, fait des pas pour se rattraper quand la balle ou son élan le déséquilibrent (point de capture), mouline des bras, regarde son tireur, porte la main à sa blessure, encaisse les balles suivantes (jambe touchée qui flanche, bras qui pend, dos qui plie). Il tombe quand il perd vraiment l'équilibre ou que ses forces sont parties, se protège en tombant, puis se tord au sol. Explosions, feu et courant ont leurs propres morts ; les créatures ont un modèle plus simple.
+État : version 0.33.0-alpha, **pas encore testée en jeu** (les calculs d'équilibre sont vérifiés hors du jeu par `test.cmd`). Les PNJ vivants restent ceux du jeu de base : tout se joue à leur mort, façon Euphoria, exagérée. Presque chaque mort (tir à la tête compris) commence par une **agonie debout** : ses jambes le portent en poussant sur le sol, il se retient, fait des pas pour se rattraper quand la balle ou son élan le déséquilibrent (point de capture), mouline des bras, regarde son tireur, porte la main à sa blessure, encaisse les balles suivantes (jambe touchée qui flanche, bras qui pend, dos qui plie). Il tombe quand il perd vraiment l'équilibre ou que ses forces sont parties, se protège en tombant, puis se tord au sol. Explosions, feu et courant ont leurs propres morts ; les créatures ont un modèle plus simple.
+
+## Nouveautés 0.33.0-alpha
+
+- Contrepoids des bras pendant le maintien debout des humanoïdes adaptatifs : les cibles réagissent au point de capture, à la vitesse relative aux appuis, à l'inclinaison et à la rotation mesurées du tronc. La mesure précède le rappel angulaire du tronc ; elle ne confond donc pas ce rappel avec la rotation initiale.
+- Les bras alternent avec la jambe qui effectue le pas. Les cibles sont lissées dans le repère du tronc, bornées à 93 % de la portée estimée, et ne traversent pas le plan médian depuis l'épaule. Le geste vers la blessure conserve sa priorité ; la pose relâche son autorité en proportion de la demande réelle, de la vitalité et de la capacité du bras.
+- Le réglage fArms reste utilisé et zéro désactive ce nouveau geste. Le mode historique, les réactions vivantes et élémentaires restent inchangés. Aucun nouvel offset, hook ou réglage MCM. Ce sont des heuristiques musculaires, non un solveur de contrepoids exact.
 
 ## Nouveautés 0.32.0-alpha
 
