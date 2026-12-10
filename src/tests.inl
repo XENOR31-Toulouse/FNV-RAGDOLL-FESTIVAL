@@ -908,6 +908,92 @@ int main()
 		Check(NeckForHead(b,3,2,0)==-1,"tete : cou anime exclu",0.f);
 	}
 
+	// 62. saisie : valider toutes les vitesses avant de modifier un des corps.
+	{
+		FakeBody a,b;InitBody(a,{0,0,0},2.f,2.f);InitBody(b,{0,1,0},4.f,4.f);
+		V3 point={0,0.5f,0},j={0.25f,0,0};
+		At<float>(b.mem,hk::kAngVelocity)=HUGE_VALF;
+		Check(!ApplyContactPair(a.mem,b.mem,j,point)&&Len(Load3(a.mem,hk::kLinVelocity))==0.f,
+			"saisie : invalide, aucune demi-impulsion",0.f);
+		At<float>(b.mem,hk::kAngVelocity)=0.f;
+		Check(ApplyContactPair(a.mem,b.mem,j,point),"saisie : paire valide",1.f);
+		V3 p=Load3(a.mem,hk::kLinVelocity)*2.f+Load3(b.mem,hk::kLinVelocity)*4.f;
+		V3 l=Load3(a.mem,hk::kAngVelocity)*2.f+Load3(b.mem,hk::kAngVelocity)*4.f+
+			Cross(BodyCenter(a.mem),Load3(a.mem,hk::kLinVelocity)*2.f)+Cross(BodyCenter(b.mem),Load3(b.mem,hk::kLinVelocity)*4.f);
+		Check(Len(p)<1e-6f&&Len(l)<1e-6f,"saisie : conservation P et L",Len(l));
+		At<UInt8>(b.mem,hk::kMotionType)=hk::kFixed;
+		V3 before=Load3(b.mem,hk::kLinVelocity);
+		Check(Len(PointVelocity(b.mem,point))==0.f&&ApplyContactPair(a.mem,b.mem,j,point)&&Len(Load3(b.mem,hk::kLinVelocity)-before)==0.f,
+			"saisie : corps fixe ignore",0.f);
+	}
+	// 63. file d'attente et taches : conserver les morts confirmees.
+	{
+		int actors[4]={};PendingPush q[3]={};
+		for(int k=0;k<3;++k) {q[k].refID=k+1;q[k].ref=&actors[k];q[k].what="Mort";q[k].start=100+k;}
+		q[0].confirmedFatal=true;q[2].what="Feedback";
+		Check(SelectPendingSlot(q,3,4,&actors[3],"Mort",true,false,200)==&q[1],"file : remplace candidat avant mort confirmee",1.f);
+		Check(SelectPendingSlot(q,3,1,&actors[0],"Mort",false,false,200)==nullptr,"file : mort confirmee non ecrasee",0.f);
+		q[1].confirmedFatal=true;q[2].what="Mort";q[2].confirmedFatal=true;
+		Check(SelectPendingSlot(q,3,4,&actors[3],"Mort",true,false,200)==nullptr,"file : toutes morts confirmees protegees",0.f);
+		q[1].noImpact=true;
+		Check(SelectPendingSlot(q,3,2,&actors[1],"Mort",true,false,200)==&q[1],"file : cause precisee par OnHit",1.f);
+		MuscleTask tasks[3]={};
+		for(int k=0;k<3;++k){tasks[k].refID=k+1;tasks[k].ref=&actors[k];tasks[k].start=100+k;}
+		tasks[0].dying=true;
+		Check(SelectMuscleSlot(tasks,3,3,4,&actors[3],true,false,200)==&tasks[1],"taches : mort prioritaire sur vivant",1.f);
+		Check(SelectMuscleSlot(tasks,3,3,4,&actors[3],false,false,200)==nullptr,"taches : plafond respecte",0.f);
+		tasks[1].dying=tasks[2].dying=true;
+		Check(SelectMuscleSlot(tasks,3,3,4,&actors[3],true,false,200)==nullptr,"taches : pas d'interruption de mort active",0.f);
+		Check(SelectMuscleSlot(tasks,3,3,1,&actors[0],true,false,200)==nullptr,"taches : pas de redemarrage sur impact",0.f);
+	}
+
+	// 64. support mobile : vitesse au point, charge et ancre locale revalidee.
+	{
+		FakeBody f,other;InitBody(f,{0,0,0},10.f,10.f);InitBody(other,{0,0,0},10.f,10.f);
+		At<UInt8>(f.mem,hk::kMotionType)=hk::kKeyframed;
+		At<float>(f.mem,hk::kLinVelocity)=2.f;At<float>(f.mem,hk::kAngVelocity+8)=1.f;
+		V3 v=PointVelocity(f.mem,{1,0,0});
+		Check(Len(v-V3{2,1,0})<1e-6f,"appui mobile : vitesse translation et rotation",Len(v));
+		FloorSample floors[2]={{f.mem,{1,0,0},{2,1,0}},{other.mem,{0,0,0},{0,0,0}}};
+		bool grounded[2]={true,true};float load[2]={0.75f,0.25f};
+		Check(Len(SupportVelocity(floors,grounded,load)-V3{1.5f,0.75f,0})<1e-6f,"appui mobile : vitesse ponderee",1.5f);
+		grounded[0]=false;
+		Check(Len(SupportVelocity(floors,grounded,load))==0.f,"appui mobile : contact perdu ignore",0.f);
+		StepAnchor anchor={};V3 start={0,0,0.5f},target={2,0,0.5f};
+		Check(!CaptureStepAnchor(anchor,other.mem,f.mem,start,target),"pas mobile : destination non suivie refusee",0.f);
+		Check(CaptureStepAnchor(anchor,f.mem,f.mem,start,target),"pas mobile : capture locale",1.f);
+		At<float>(f.mem,hk::kCenterOfMass)=1.f;SetRot(f,AxisAngle({0,0,1},1.5707963f));
+		Check(ResolveStepAnchor(anchor,f.mem,10.f,start,target)&&Len(target-V3{1,2,0.5f})<1e-4f,
+			"pas mobile : suit translation et rotation",target.y);
+		Check(!ResolveStepAnchor(anchor,nullptr,10.f,start,target)&&!ResolveStepAnchor(anchor,other.mem,10.f,start,target),
+			"pas mobile : adresse non confirmee refusee",0.f);
+		At<float>(f.mem,hk::kCenterOfMass)=100.f;
+		Check(!ResolveStepAnchor(anchor,f.mem,10.f,start,target),"pas mobile : saut de plateforme refuse",0.f);
+	}
+	// 65. rayons et vrai filtre de contact dans un monde factice.
+	{
+		Dummy d;FakeBody ground;InitBody(ground,{0,0,0},10.f,10.f);
+		UInt8 world[0x100]={},contacts[hk::kContactStride]={};
+		UInt8* foot=d.body[4].mem;
+		At<void*>(foot,hkworld::kWorldOfObject)=world;At<void*>(ground.mem,hkworld::kWorldOfObject)=world;
+		At<UInt8>(ground.mem,hk::kCollisionType)=1;At<UInt8>(ground.mem,hk::kLayerType)=1;
+		At<UInt8>(ground.mem,hk::kMotionType)=hk::kKeyframed;At<float>(ground.mem,hk::kLinVelocity+8)=2.f;
+		At<UInt8*>(contacts,hk::kContactBody)=ground.mem;At<UInt8*>(foot,hk::kContactsArr)=contacts;
+		At<UInt16>(foot,hk::kContactsSize)=At<UInt16>(foot,hk::kContactsCap)=1;
+		static UInt8* mockSurface=nullptr;mockSurface=ground.mem;
+		g_mockRay=[](V3 a,V3 b,V3& p,UInt8** out)->RayState
+		{
+			if(fabsf(a.x-b.x)+fabsf(a.y-b.y)>1e-5f) return RayState::Clear;
+			p={a.x,a.y,0.f};if(out) *out=mockSurface;return RayState::Surface;
+		};
+		FloorSample sample={};
+		Check(ReadFloorSupport(d.b,6,foot,10.f,sample)&&sample.surface==ground.mem&&sample.velocity.z==2.f,
+			"appui mobile : contact et rayon concordants",sample.velocity.z);
+		At<UInt16>(foot,hk::kContactsSize)=0;
+		Check(!ReadFloorSupport(d.b,6,foot,10.f,sample),"appui mobile : rayon seul insuffisant",0.f);
+		g_mockRay=nullptr;mockSurface=nullptr;
+	}
+
 	// Pour information (pas un test) : ce qu'il fait selon la force de la poussee, sur 5 secondes
 	printf("\nPoussee (x h0/T0)  ->  resultat sur 5 s\n");
 	for (float push : {0.1f, 0.2f, 0.4f, 0.6f, 0.9f, 1.3f, 1.8f})

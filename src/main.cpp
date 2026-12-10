@@ -19,8 +19,8 @@
 
 namespace
 {
-	constexpr UInt32 kPluginVersion = 27;            // pour xNVSE : entier qui augmente a chaque version publiee
-	constexpr const char* kVersionName = "0.27.0-alpha"; // pour les joueurs : version du paquet
+	constexpr UInt32 kPluginVersion = 28;            // pour xNVSE : entier qui augmente a chaque version publiee
+	constexpr const char* kVersionName = "0.28.0-alpha"; // pour les joueurs : version du paquet
 	constexpr const char* kPluginName = "NVReactiveRagdoll";
 
 	PluginHandle g_handle = 0xFFFFFFFF;
@@ -574,8 +574,10 @@ namespace
 
 	// Impulsion J (unites Havok) au point p (monde, unites Havok) sur un corps dynamique : vitesse lineaire J/m,
 	// vitesse angulaire I^-1 (r x J), avec I^-1 diagonale dans le repere du corps.
-	bool ApplyImpulse(UInt8* rb, V3 J, V3 p)
+	struct ImpulseWrite {V3 linear,angular;};
+	bool PrepareImpulse(UInt8* rb,V3 J,V3 p,ImpulseWrite& out)
 	{
+		if(!rb) return false;
 		UInt8 type = At<UInt8>(rb, hk::kMotionType);
 		if (!hk::IsDynamic(type)) return false;
 		float invMass = At<float>(rb, hk::kInvMass);
@@ -587,12 +589,37 @@ namespace
 		V3 local = {Dot(c0, L) * inv.x, Dot(c1, L) * inv.y, Dot(c2, L) * inv.z};
 		V3 dw = c0 * local.x + c1 * local.y + c2 * local.z;
 		V3 dv = J * invMass;
-		if(!Finite(dv)||!Finite(dw)||!Finite(Load3(rb,hk::kLinVelocity)+dv)||!Finite(Load3(rb,hk::kAngVelocity)+dw)) return false;
-		float* lv = &At<float>(rb, hk::kLinVelocity);
-		float* av = &At<float>(rb, hk::kAngVelocity);
-		lv[0] += dv.x; lv[1] += dv.y; lv[2] += dv.z;
-		av[0] += dw.x; av[1] += dw.y; av[2] += dw.z;
-		Wake(rb);
+		if(!Finite(inv)||inv.x<0.f||inv.y<0.f||inv.z<0.f||!Finite(dv)||!Finite(dw)) return false;
+		out.linear=Load3(rb,hk::kLinVelocity)+dv;
+		out.angular=Load3(rb,hk::kAngVelocity)+dw;
+		return Finite(out.linear)&&Finite(out.angular);
+	}
+	void WriteImpulse(UInt8* rb,const ImpulseWrite& v)
+	{
+		float* lv=&At<float>(rb,hk::kLinVelocity),*av=&At<float>(rb,hk::kAngVelocity);
+		lv[0]=v.linear.x;lv[1]=v.linear.y;lv[2]=v.linear.z;
+		av[0]=v.angular.x;av[1]=v.angular.y;av[2]=v.angular.z;
+	}
+	bool ApplyImpulse(UInt8* rb,V3 J,V3 p)
+	{
+		ImpulseWrite v;
+		if(!PrepareImpulse(rb,J,p,v)) return false;
+		WriteImpulse(rb,v);Wake(rb);
+		return true;
+	}
+	// Prevalider les deux changements lineaires ET angulaires. Un objet fixe ou
+	// anime fournit une reaction externe et n'est jamais modifie.
+	bool ApplyContactPair(UInt8* hand,UInt8* other,V3 J,V3 point)
+	{
+		if(!hand||!other||hand==other) return false;
+		UInt8 type=At<UInt8>(other,hk::kMotionType);
+		bool dynamic=hk::IsDynamic(type);
+		if(!dynamic&&type!=hk::kFixed&&type!=hk::kKeyframed) return false;
+		ImpulseWrite a,b;
+		if(!PrepareImpulse(hand,J,point,a)||(dynamic&&!PrepareImpulse(other,J*-1.f,point,b))) return false;
+		WriteImpulse(hand,a);
+		if(dynamic) WriteImpulse(other,b);
+		Wake(hand);if(dynamic) Wake(other);
 		return true;
 	}
 
@@ -1018,6 +1045,13 @@ namespace
 			return quiet>=0.055f;
 		}
 	};
+	// Ancre locale du pas sur un support mobile. L'adresse n'est qu'une clef :
+	// elle doit correspondre a un contact retrouve AVANT toute lecture.
+	struct StepAnchor
+	{
+		UInt8* surface;
+		V3 localStart,localTarget;
+	};
 	struct MuscleTask
 	{
 		UInt32 refID;    // 0 = case libre
@@ -1099,6 +1133,7 @@ namespace
 		DWORD nextImpactProbe;
 		bool predictedImpactValid;
 		V3 headDriveLocal;
+		StepAnchor stepAnchor;
 	};
 	constexpr int kMaxMuscles = 24;
 	SInt32 KnockedState(void* actorRef); // plus bas
@@ -1332,24 +1367,34 @@ namespace
 		return dst.standingPose;
 	}
 
+	// Priorite aux morts confirmees. Ne jamais interrompre une mort active
+	// pour faire place a une autre ; un feedback vivant est moins prioritaire.
+	MuscleTask* SelectMuscleSlot(MuscleTask* tasks,int count,int limit,UInt32 id,void* target,bool dying,bool recovery,DWORD now)
+	{
+		if(!id||!target||limit<=0) return nullptr;
+		MuscleTask *empty=nullptr,*living=nullptr;
+		int active=0;
+		for(int k=0;k<count;++k)
+		{
+			MuscleTask& m=tasks[k];
+			if(!m.refID) {if(!empty) empty=&m;continue;}
+			++active;
+			if(m.refID==id)
+			{
+				if(m.ref==target&&(m.dying||(!dying&&!recovery))) return nullptr;
+				return &m;
+			}
+			if(!m.dying&&(!living||now-m.start>now-living->start)) living=&m;
+		}
+		if(active<limit&&empty) return empty;
+		return dying&&active==limit?living:nullptr;
+	}
 	MuscleTask* StartMuscles(void* target, bool dying, V3 fallDir, const DeathStyle* death, bool waitDynamic = false, bool forRecovery = false,const MuscleTask* prePose=nullptr)
 	{
 		if (!g_cfg.muscles || (dying ? !g_cfg.musclesOnDeath : !g_cfg.musclesOnKnockdown)) return nullptr;
 		if (At<UInt8>(target, form::kTypeID) == form::kType_Creature && !g_cfg.creatureMuscles) return nullptr;
-		MuscleTask* slot = nullptr;
-		int active=0;
-		for (MuscleTask& m : g_muscles) if(m.refID) ++active;
-		for (MuscleTask& m : g_muscles)
-		{
-			if (m.refID == RefID(target))
-			{
-				if (m.ref==target && (m.dying || (!dying&&!forRecovery))) return nullptr; // un nouvel impact ne relance pas la reaction en cours
-				slot = &m;
-				break;
-			}
-			if (!slot && !m.refID && active<g_cfg.maxActiveRagdolls) slot = &m;
-		}
-		if (!slot) return nullptr; // trop de PNJ au sol en meme temps : les suivants tombent sans muscles
+		MuscleTask* slot=SelectMuscleSlot(g_muscles,kMaxMuscles,g_cfg.maxActiveRagdolls,RefID(target),target,dying,forRecovery,ReactionNow());
+		if(!slot) return nullptr; // au plafond, les morts suivantes restent en ragdoll natif
 		fallDir.z = 0.f;
 		DeathStyle ds = death ? *death : DeathStyle{};
 		if (!dying)
@@ -1843,16 +1888,58 @@ namespace
 	}
 
 	UInt8* CurrentGripContact(const Body* b,int n,UInt8* hand,UInt8* expected);
+	V3 PointVelocity(UInt8* rb,V3 p);
+	bool ContactMotionKnown(UInt8* rb);
+	struct FloorSample {UInt8* surface; V3 point,velocity;};
 
-	// L'appui doit avoir une surface proche SOUS le pied, et pas seulement un contact lateral.
-	bool FootHasFloor(const Body* b, int n, UInt8* foot, float h0)
+	// Le rayon et le contact doivent identifier le meme objet. Mesurer sa
+	// vitesse au point d'appui, pas seulement la vitesse de son centre.
+	bool ReadFloorSupport(const Body* b,int n,UInt8* foot,float h0,FloorSample& result)
 	{
-		if (!HasSupportContact(b,n,foot)) return false;
-		V3 p = BodyCenter(foot);
-		float z; UInt8* surface=nullptr;
-		// Le rayon et le contact doivent correspondre au meme corps.
-		return ProbeSurface(b,n,foot,p,h0,z,&surface) && z<=p.z+0.03f*h0 && p.z-z<=0.22f*h0
-			&& CurrentGripContact(b,n,foot,surface)!=nullptr;
+		result={};
+		if(!foot||!(h0>0.f)||!std::isfinite(h0)||!HasSupportContact(b,n,foot)) return false;
+		V3 p=BodyCenter(foot);float z;UInt8* surface=nullptr;
+		if(!Finite(p)||!ProbeSurface(b,n,foot,p,h0,z,&surface)||!std::isfinite(z)||
+			z>p.z+0.03f*h0||p.z-z>0.22f*h0) return false;
+		UInt8* current=CurrentGripContact(b,n,foot,surface);
+		if(!current||!ContactMotionKnown(current)) return false;
+		V3 point={p.x,p.y,z},velocity=PointVelocity(current,point);
+		if(!Finite(velocity)) return false;
+		result={current,point,velocity};return true;
+	}
+	bool FootHasFloor(const Body* b,int n,UInt8* foot,float h0)
+	{
+		FloorSample sample;return ReadFloorSupport(b,n,foot,h0,sample);
+	}
+	// Le support passe ici provient des contacts relus dans cette image.
+	bool CaptureStepAnchor(StepAnchor& anchor,UInt8* current,UInt8* destination,V3 start,V3 target)
+	{
+		anchor={};
+		if(!destination||!ContactMotionKnown(destination)||!Finite(start)||!Finite(target)) return false;
+		if(At<UInt8>(destination,hk::kMotionType)==hk::kFixed) return true;
+		if(current!=destination) return false; // pas vers une plateforme mobile non suivie
+		V3 center=BodyCenter(current);
+		V3 a=ToLocal(current,start-center),b=ToLocal(current,target-center);
+		if(!Finite(a)||!Finite(b)) return false;
+		anchor={current,a,b};return true;
+	}
+	bool ResolveStepAnchor(const StepAnchor& anchor,UInt8* current,float h,V3& start,V3& target)
+	{
+		if(!anchor.surface) return true;
+		if(!current||current!=anchor.surface||!ContactMotionKnown(current)||!(h>0.f)) return false;
+		V3 center=BodyCenter(current),a=center+ToWorld(current,anchor.localStart),b=center+ToWorld(current,anchor.localTarget);
+		if(!Finite(a)||!Finite(b)||Len(a-start)>0.35f*h||Len(b-target)>0.35f*h) return false;
+		start=a;target=b;return true;
+	}
+	V3 SupportVelocity(const FloorSample* floor,const bool* grounded,const float* load)
+	{
+		V3 sum={};float total=0.f;
+		for(int s=0;s<2;++s) if(grounded[s]&&Finite(floor[s].velocity))
+		{
+			float w=load?Unit(load[s]):1.f;
+			sum=sum+floor[s].velocity*w;total+=w;
+		}
+		return total>1e-5f&&Finite(sum)?sum*(1.f/total):V3{0,0,0};
 	}
 
 	// Cible d'un reflexe de protection : la main s'arrete juste devant une surface accessible.
@@ -1900,7 +1987,14 @@ namespace
 	// Aucun objet Havok persistant, les deux corps recoivent des impulsions opposees.
 	V3 PointVelocity(UInt8* rb,V3 p)
 	{
+		if(At<UInt8>(rb,hk::kMotionType)==hk::kFixed) return {};
 		return Load3(rb,hk::kLinVelocity)+Cross(Load3(rb,hk::kAngVelocity),p-BodyCenter(rb));
+	}
+	bool ContactMotionKnown(UInt8* rb)
+	{
+		if(!rb) return false;
+		UInt8 t=At<UInt8>(rb,hk::kMotionType);
+		return hk::IsDynamic(t)||t==hk::kFixed||t==hk::kKeyframed;
 	}
 	V3 PointInvMass(UInt8* rb,V3 p,V3 axis)
 	{
@@ -1910,6 +2004,7 @@ namespace
 	}
 	bool SolvePointGrip(UInt8* hand,UInt8* other,V3 point,V3 error,float reach,float dt,V3& J)
 	{
+		if(!hand||!other||hand==other||!hk::IsDynamic(At<UInt8>(hand,hk::kMotionType))||!ContactMotionKnown(other)||!Finite(point)||!(dt>0.f&&dt<=0.05f)) return false;
 		float mass=MassOf(hand),g=Len(GravityOf(hand)); V3 gate;
 		V3 rel=PointVelocity(hand,point)-PointVelocity(other,point);
 		if(!GripImpulse(error,rel,reach,mass,g,dt,gate)) return false;
@@ -1962,8 +2057,7 @@ namespace
 		{ ReleaseGrip(grip,now); return false; }
 		J=J*m.armPower[s];
 		// Meme point monde : action/reaction sur un objet mobile.
-		if (!ApplyImpulse(h,J,at)) { ReleaseGrip(grip,now); return false; }
-		if (hk::IsDynamic(At<UInt8>(other,hk::kMotionType))) ApplyImpulse(other,J*-1.f,at);
+		if(!ApplyContactPair(h,other,J,at)) {ReleaseGrip(grip,now);return false;}
 		return true;
 	}
 
@@ -1993,23 +2087,27 @@ namespace
 
 	// Mesure locale du relief autour du point de reception. Une surface trop
 	// inclinee, discontinue ou inconnue est refusee. Ce n'est pas un sweep.
-	bool LandingPatch(const Body* b,int n,UInt8* source,V3 p,float h,float z)
+	bool LandingPatch(const Body* b,int n,UInt8* source,V3 p,float h,float z,UInt8* expected=nullptr)
 	{
 		if(!(h>0.f)||!std::isfinite(z)) return false;
 		float radius=0.07f*h;
 		const V3 offsets[4]={{radius,0,0},{-radius,0,0},{0,radius,0},{0,-radius,0}};
 		float heights[4];
 		for(int k=0;k<4;++k)
-			if(!ProbeSurface(b,n,source,p+offsets[k],h,heights[k])||
-				fabsf(heights[k]-z)>0.09f*h) return false;
+		{
+			UInt8* surface=nullptr;
+			if(!ProbeSurface(b,n,source,p+offsets[k],h,heights[k],&surface)||
+				(expected&&surface!=expected)||fabsf(heights[k]-z)>0.09f*h) return false;
+		}
 		float sx=(heights[0]-heights[1])/(2.f*radius),sy=(heights[2]-heights[3])/(2.f*radius);
 		return std::isfinite(sx*sx+sy*sy)&&sx*sx+sy*sy<=0.85f*0.85f;
 	}
 
 	// Cherche une alternative proche si le pas ideal vise le vide.
 	// Un rayon horizontal peut detecter un obstacle, mais ne remplace pas un sweep de la jambe.
-	bool PlanLanding(const Body* b,int n,UInt8* source,V3 other,V3 start,V3 desired,float h0,V3& landing,float& lift)
+	bool PlanLanding(const Body* b,int n,UInt8* source,V3 other,V3 start,V3 desired,float h0,V3& landing,float& lift,UInt8** landingBody=nullptr,UInt8* current=nullptr)
 	{
+		if(landingBody) *landingBody=nullptr;
 		float floor;
 		if(!ProbeSurface(b,n,source,other,h0,floor)) return false;
 		V3 d=desired-other; d.z=0;
@@ -2020,13 +2118,18 @@ namespace
 			p.z=other.z;
 			float z;
 			if(Len(p-other)>0.9f*h0||Len(p-other)<0.12f*h0) continue;
-			if(!ProbeSurface(b,n,source,p,h0,z)||!LandingHeight(other.z,floor,z,h0,p.z)) continue;
+			UInt8* candidate=nullptr;
+			if(!ProbeSurface(b,n,source,p,h0,z,&candidate)||!LandingHeight(other.z,floor,z,h0,p.z)) continue;
+			if(landingBody&&(!candidate||!ContactMotionKnown(candidate))) continue;
+			bool mobile=landingBody&&At<UInt8>(candidate,hk::kMotionType)!=hk::kFixed;
+			if(mobile&&candidate!=current) continue;
 			float extra=fmaxf(0.f,p.z-start.z);
 			float clearance=fmaxf(g_cfg.stepLift*h0,0.08f*h0+extra*0.35f);
 			float apex=fmaxf(p.z,start.z)+clearance;
 			V3 from={start.x,start.y,apex},to={p.x,p.y,apex},hit;
 			if(RaycastEnvironmentState(b,n,source,from,to,hit)!=RayState::Clear) continue;
-			if(!LandingPatch(b,n,source,p,h0,z)) continue;
+			if(!LandingPatch(b,n,source,p,h0,z,mobile?candidate:nullptr)) continue;
+			if(landingBody) *landingBody=candidate;
 			landing=p; lift=clearance; return true;
 		}
 		return false;
@@ -2203,7 +2306,8 @@ namespace
 		// pieds d'appui : ceux qui ne font pas de pas et sont poses (sous le bassin, sans vitesse verticale)
 		V3 fp[2] = {BodyCenter(b[foot[0]].rb), BodyCenter(b[foot[1]].rb)};
 		V3 pel = BodyCenter(b[pelvis].rb);
-		if (m.stepFoot >= 0 && now >= m.stepEnd) { m.stepFoot = -1; m.lastStepEnd = now; }
+		if(m.stepFoot>=0&&now>=m.stepEnd) {m.stepFoot=-1;m.lastStepEnd=now;m.stepAnchor={};}
+		FloorSample floors[2]={};
 		bool grounded[2];
 		int ng = 0;
 		float base = 0.f, powerSum = 0.f;
@@ -2212,10 +2316,11 @@ namespace
 		V3 mid = {0, 0, 0};
 		for (int s = 0; s < 2; ++s)
 		{
-			float vz = Load3(b[foot[s]].rb, hk::kLinVelocity).z;
-			grounded[s] = s != m.stepFoot && pel.z - fp[s].z > 0.3f * h0 && fabsf(vz) < 0.8f * h0 / T0;
-			if (grounded[s] && g_cfg.terrainAware)
-				grounded[s] = FootHasFloor(b, n, b[foot[s]].rb, h0);
+			float vz=Load3(b[foot[s]].rb,hk::kLinVelocity).z;
+			grounded[s]=s!=m.stepFoot&&pel.z-fp[s].z>0.3f*h0;
+			if(grounded[s]&&g_cfg.terrainAware)
+				grounded[s]=ReadFloorSupport(b,n,b[foot[s]].rb,h0,floors[s]);
+			grounded[s]=grounded[s]&&fabsf(vz-floors[s].velocity.z)<0.8f*h0/T0;
 			m.balanceGrounded[s]=grounded[s];
 			if (!grounded[s]) continue;
 			++ng;
@@ -2224,6 +2329,14 @@ namespace
 			powerSum += capacity[s];
 		}
 		if(adaptive) LoadDistribution(com,fp,grounded,capacity,dt,T0,m.loadShare);
+		V3 surfaceV=SupportVelocity(floors,grounded,adaptive&&m.loadShare[0]+m.loadShare[1]>0.5f?m.loadShare:nullptr);
+		V3 relativeCOM=comV-surfaceV;
+		if(m.stepFoot>=0&&m.stepAnchor.surface)
+		{
+			int s=1-m.stepFoot;
+			if(!grounded[s]||!ResolveStepAnchor(m.stepAnchor,floors[s].surface,h0,m.stepStart,m.stepTarget))
+			{m.stepFoot=-1;m.stepAnchor={};m.lastStepEnd=now;}
+		}
 		float power = 0.f, h = h0;
 		if (ng)
 		{
@@ -2288,7 +2401,7 @@ namespace
 		{
 			// 1. les jambes portent : poids + ressort vers la hauteur voulue (plus basse quand ses forces s'en vont)
 			float hd = h0 * (1.f - g_cfg.sag * (1.f - vital));
-			float vz = Load3(b[pelvis].rb, hk::kLinVelocity).z;
+			float vz=Load3(b[pelvis].rb,hk::kLinVelocity).z-surfaceV.z;
 			float kp = Clamp(g_cfg.legStiffness / (T0 * T0), 0.f, 0.5f / (dt * dt));
 			float kd = Clamp(g_cfg.legDamping / T0, 0.f, 0.8f / dt);
 			float az = Clamp(g + kp * (hd - h) - kd * vz, 0.f, g_cfg.legMaxForce * g) * power;
@@ -2296,7 +2409,7 @@ namespace
 			// 2. il se retient au-dessus de ses appuis, dans la limite de l'adherence de ses pieds
 			V3 e = {mid.x - com.x, mid.y - com.y, 0.f};
 			V3 ah = e * Clamp(g_cfg.holdGain / (T0 * T0), 0.f, 0.5f / (dt * dt))
-				- V3{comV.x, comV.y, 0.f} * Clamp(g_cfg.holdDamping / T0, 0.f, 0.8f / dt);
+				- V3{relativeCOM.x,relativeCOM.y,0.f}*Clamp(g_cfg.holdDamping/T0,0.f,0.8f/dt);
 			float lim = g_cfg.friction * g * power, la = Len(ah);
 			if (la > lim) ah = ah * (lim / la);
 			pushOffLegs(V3{ah.x, ah.y, az});
@@ -2304,7 +2417,7 @@ namespace
 
 		// 3. point de capture et pas
 		float lead = g_cfg.stepLead * T0;
-		V3 cp = {com.x + comV.x * lead, com.y + comV.y * lead, 0.f};
+		V3 cp={com.x+relativeCOM.x*lead,com.y+relativeCOM.y*lead,0.f};
 		float zone = g_cfg.stepZone * h0;
 		V3 closest;
 		float d = SupportDistance(cp,fp,grounded,closest);
@@ -2332,14 +2445,16 @@ namespace
 				float maxStep = 0.9f * h0; // pas plus long que la jambe
 				if (Len(reach) > maxStep) reach = Norm(reach) * maxStep;
 				V3 landing = {other.x + reach.x, other.y + reach.y, other.z};
-				m.stepArc={};
+				m.stepArc={};m.stepAnchor={};
 				if(adaptive) landing=AdaptiveLanding(cp,other,right,m.errDir,f,h0,m.stanceWidth,zone,m.stepArc,!g_cfg.terrainAware);
 				bool validLanding = true;
 				m.adaptiveLift=g_cfg.stepLift*h0;
 				if(g_cfg.terrainAware)
 				{
 					V3 desired=landing;
-					validLanding=PlanLanding(b,n,b[foot[1-f]].rb,other,fp[f],desired,h0,landing,m.adaptiveLift);
+					UInt8* destination=nullptr;
+					validLanding=PlanLanding(b,n,b[foot[1-f]].rb,other,fp[f],desired,h0,landing,m.adaptiveLift,&destination,floors[1-f].surface);
+					if(validLanding) validLanding=CaptureStepAnchor(m.stepAnchor,floors[1-f].surface,destination,fp[f],landing);
 					m.stepArc={}; // pas de trajectoire croisee en mode terrain
 					if(adaptive&&Len(right)>0.5f&&Dot(landing-other,right)*(f?1.f:-1.f)<0.02f*h0) validLanding=false;
 					if(!validLanding) m.nextStepProbe=now+120;
@@ -2375,7 +2490,7 @@ namespace
 		V3 spine = Norm(BodyCenter(b[chest].rb) - pel);
 		if (power > 0.f)
 		{
-			V3 hv = {comV.x, comV.y, 0.f};
+			V3 hv={relativeCOM.x,relativeCOM.y,0.f};
 			float speed = Len(hv), vref = h0 / T0;
 			V3 leanDir = speed > 0.02f * vref ? hv * (1.f / speed) : m.fallDir;
 			float lean = Clamp(0.5f * speed / vref, 0.f, 0.5f);
@@ -2586,13 +2701,14 @@ namespace
 			if(k<0||k>=n||!Dyn(b,k)||supports[k]) continue;
 			V3 p=BodyCenter(b[k].rb);
 			if(!Finite(p)) continue;
-			bool grounded=requireNative?(c.z-p.z>=0.20f*h&&FootHasFloor(b,n,b[k].rb,h)):
+			FloorSample floor={};
+			bool grounded=requireNative?(c.z-p.z>=0.20f*h&&ReadFloorSupport(b,n,b[k].rb,h,floor)):
 				m.creatureObservation[j].Observe(Load3(b[k].rb,hk::kLinVelocity).z,p.z-low,c.z-p.z,h,g,dt);
 			if(!grounded) continue;
 			float mass=MassOf(b[k].rb);
 			if(!(mass>0.f)||!Finite(p)) continue;
 			supports[k]=true; lowerMass+=mass;
-			points[count++]=p; base+=p.z; supportV=supportV+Load3(b[k].rb,hk::kLinVelocity);
+			points[count++]=p;base+=p.z;supportV=supportV+(requireNative?floor.velocity:Load3(b[k].rb,hk::kLinVelocity));
 		}
 		int minContacts=m.creatureFeetCount>=5?3:m.creatureFeetCount>=3?2:1;
 		if(count<minContacts||!(lowerMass>0.f))
@@ -3051,7 +3167,7 @@ namespace
 			memset(m.armSegments,0,sizeof(m.armSegments)); memset(m.legSegments,0,sizeof(m.legSegments));
 			m.reflex=FallReflex{}; m.guardInitialized[0]=m.guardInitialized[1]=false;
 			m.floorTargetInitialized[0]=m.floorTargetInitialized[1]=false;
-			m.predictedImpactValid=false;m.nextImpactProbe=0;m.headDriveLocal={};
+			m.predictedImpactValid=false;m.nextImpactProbe=0;m.headDriveLocal={};m.stepAnchor={};
 			m.creatureFeetCount=0;m.creatureHeight=0.f;m.creatureProbeTime=0.f;
 			memset(m.creatureObservation,0,sizeof(m.creatureObservation));
 			CaptureLimbLengths(m,b,n);
@@ -3792,21 +3908,40 @@ namespace
 	}
 	// Un candidat issu d'un coup non fatal ne vaut pas confirmation de la cause de mort.
 	bool FreshDeathCandidate(bool confirmed,DWORD elapsed) {return confirmed||elapsed<=200;}
+	int PendingPriority(const char* what,bool confirmed)
+	{
+		return what&&!strcmp(what,"Mort")?(confirmed?3:1):2;
+	}
+	PendingPush* SelectPendingSlot(PendingPush* list,int count,UInt32 id,void* target,const char* what,bool confirmed,bool noImpact,DWORD now)
+	{
+		PendingPush *empty=nullptr,*victim=nullptr;
+		int priority=PendingPriority(what,confirmed||noImpact),lowest=4;
+		for(int k=0;k<count;++k)
+		{
+			PendingPush& p=list[k];
+			if(!p.refID) {if(!empty) empty=&p;continue;}
+			if(p.refID==id&&p.ref==target&&p.what&&!strcmp(p.what,what))
+			{
+				// Un candidat non fatal ne remplace jamais une mort deja confirmee.
+				// Une mort sans impact peut etre precisee par OnHit dans sa fenetre initiale.
+				if(p.confirmedFatal&&!p.noImpact&&(!confirmed||noImpact)) return nullptr;
+				if(p.noImpact&&!confirmed&&!noImpact&&now-p.start>120) return nullptr;
+				return &p;
+			}
+			int rank=PendingPriority(p.what,p.confirmedFatal);
+			if(rank<=priority&&(rank<lowest||(rank==lowest&&victim&&now-p.start>now-victim->start)))
+			{victim=&p;lowest=rank;}
+		}
+		// Pas d'eviction d'une mort confirmee par un evenement de meme priorite.
+		return empty?empty:(lowest==3?nullptr:victim);
+	}
 	void QueuePush(void* target, const char* what, const char* bone, V3 J, V3 offset, V3 carry, const DeathStyle* death,const MuscleTask* snapshot=nullptr,bool noImpact=false,bool confirmedFatal=false)
 	{
-		PendingPush* slot = nullptr;
-		for (PendingPush& p : g_pending)
-		{
-			// nouveau coup sur le meme PNJ, de meme nature : on remplace (le dernier coup avant la mort est le bon)
-			if (p.refID == RefID(target) && p.ref==target && p.what && !strcmp(p.what, what)) { slot = &p; break; }
-			if (!slot && !p.refID) slot = &p;
-		}
-		if (!slot)
-		{
-			slot = &g_pending[0];
-			for (PendingPush& p : g_pending)
-				if (ReactionNow() - p.start > ReactionNow() - slot->start) slot = &p;
-		}
+		DWORD now=ReactionNow();
+		PendingPush* slot=SelectPendingSlot(g_pending,kMaxPending,RefID(target),target,what,confirmedFatal,noImpact,now);
+		if(!slot) return;
+		bool inheritConfirmation=slot->refID==RefID(target)&&slot->ref==target&&slot->what&&!strcmp(slot->what,what)&&
+			slot->noImpact&&slot->confirmedFatal&&now-slot->start<=120;
 		slot->refID = RefID(target);
 		slot->ref = target;
 		snprintf(slot->bone, sizeof(slot->bone), "%s", bone ? bone : "Bip01 Spine2");
@@ -3819,7 +3954,7 @@ namespace
 		slot->activationAttempted=false;
 		slot->hasSnapshot=snapshot!=nullptr;
 		slot->noImpact=noImpact;
-		slot->confirmedFatal=confirmedFatal||noImpact;
+		slot->confirmedFatal=confirmedFatal||noImpact||inheritConfirmation;
 		if(snapshot) slot->snapshot=*snapshot;
 	}
 
@@ -3859,8 +3994,11 @@ namespace
 			}
 			if(death&&p.noImpact&&waited<120) continue; // laisser OnHit fournir le profil exact
 			if (!death && dead) { p.refID = 0; continue; }
-			if(feedback && !p.activationAttempted)
+			if(feedback&&!p.activationAttempted)
 			{
+				bool active=false;
+				for(const MuscleTask& task:g_muscles) if(task.refID==p.refID&&task.ref==p.ref&&task.nativeTask&&now-task.start<=250) {active=true;break;}
+				if(!active) {p.refID=0;continue;}
 				p.activationAttempted=true;
 				if(!ActivateNativeFeedback(p.ref))
 				{
