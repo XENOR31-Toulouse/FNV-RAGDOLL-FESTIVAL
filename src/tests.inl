@@ -460,6 +460,47 @@ int main()
 		Check(done>1&&Len(sum-impulse)<1e-4f,"impact : somme des impulsions conservee",sum.x);
 	}
 
+	// 31. sol : un corps en chute libre, debout, ou en rotation rapide ne passe pas au sol.
+	{
+		FloorPhase floor={};
+		bool stable=false;
+		for(int i=0;i<30;++i)
+			stable=floor.Observe(0.01f,10.f,9.8f,1.f,0.5f,0.f,0.5f-9.8f*i*0.01f,false,false);
+		Check(!stable,"sol : acceleration de chute libre refusee",floor.quiet);
+		floor=FloorPhase{};
+		for(int i=0;i<30;++i) stable=floor.Observe(0.01f,10.f,9.8f,8.f,0.f,0.f,0.f,false,false);
+		Check(!stable,"sol : pose haute refusee",floor.quiet);
+		floor=FloorPhase{};
+		for(int i=0;i<30;++i) stable=floor.Observe(0.01f,10.f,9.8f,1.f,0.f,8.f,0.f,false,false);
+		Check(!stable,"sol : rotation rapide refusee",floor.quiet);
+		floor=FloorPhase{};
+		for(int i=0;i<30;++i) stable=floor.Observe(0.01f,10.f,9.8f,1.f,0.f,0.f,0.f,false,false);
+		Check(stable,"sol : immobilite basse prolongee",floor.quiet);
+		Check(floor.Observe(0.01f,10.f,9.8f,2.f,3.8f,2.f,0.f,false,false),"sol : gestes moderes ne coupent pas la phase",floor.quiet);
+		Check(!floor.Observe(0.01f,10.f,9.8f,1.f,7.f,0.f,-7.f,false,false),"sol : sortie lors d'une nouvelle chute",floor.quiet);
+		floor=FloorPhase{};
+		for(int i=0;i<30;++i) stable=floor.Observe(0.01f,10.f,9.8f,1.f,0.f,0.f,0.f,false,true);
+		Check(!stable,"sol : terrain exige un contact",floor.quiet);
+		for(int i=0;i<30;++i) stable=floor.Observe(0.01f,10.f,9.8f,1.f,0.f,0.f,0.f,true,true);
+		Check(stable,"sol : contact confirme",floor.quiet);
+		Check(ExtendFall(2.f,0.f,1.5f)&&!ExtendFall(3.1f,0.f,1.5f),"sol : attente bornee",3.f);
+		Check(fabsf(CurlRadius(10.f,0.6f)-6.f)<1e-5f,"sol : cible anatomique constante",6.f);
+	}
+	// 32. longueurs du squelette independantes de la pose debout.
+	{
+		Dummy d; CaptureLimbLengths(d.m,d.b,6);
+		Check(d.m.bodyScale>0.f&&d.m.legRest[0]>0.f&&d.m.legRest[1]>0.f,"morphologie : longueurs mesurees",d.m.bodyScale);
+		MuscleTask dst={}; CopyCapturedPose(dst,d.m);
+		Check(dst.bodyScale==d.m.bodyScale&&dst.legRest[0]==d.m.legRest[0],"morphologie : longueurs conservees",dst.bodyScale);
+	}
+
+	// 33. un muscle ne doit pas ecrire dans un corps anime, meme si le membre est dynamique.
+	{
+		Dummy d; At<UInt8>(d.body[0].mem,hk::kMotionType)=hk::kKeyframed;
+		PullBody(d.b,1,0,{1,0,14},30.f,5.f,4.f,1.f,dt);
+		Check(Len(Load3(d.body[0].mem,hk::kLinVelocity))==0.f&&Len(Load3(d.body[1].mem,hk::kLinVelocity))==0.f,"muscle : refuse un appui anime",0.f);
+	}
+
 	// Pour information (pas un test) : ce qu'il fait selon la force de la poussee, sur 5 secondes
 	printf("\nPoussee (x h0/T0)  ->  resultat sur 5 s\n");
 	for (float push : {0.1f, 0.2f, 0.4f, 0.6f, 0.9f, 1.3f, 1.8f})
