@@ -2,7 +2,17 @@
 
 Plugin xNVSE pour Fallout New Vegas : les PNJ **vivants** réagissent physiquement aux coups. Le mod est autonome : il remplace le mod Ragdolls (ne pas les activer ensemble). Conception : [docs/00-conception.md](docs/00-conception.md).
 
-État : version 0.25.0-alpha, **pas encore testée en jeu** (les calculs d'équilibre sont vérifiés hors du jeu par `test.cmd`). Les PNJ vivants restent ceux du jeu de base : tout se joue à leur mort, façon Euphoria, exagérée. Presque chaque mort (tir à la tête compris) commence par une **agonie debout** : ses jambes le portent en poussant sur le sol, il se retient, fait des pas pour se rattraper quand la balle ou son élan le déséquilibrent (point de capture), mouline des bras, regarde son tireur, porte la main à sa blessure, encaisse les balles suivantes (jambe touchée qui flanche, bras qui pend, dos qui plie). Il tombe quand il perd vraiment l'équilibre ou que ses forces sont parties, se protège en tombant, puis se tord au sol. Explosions, feu et courant ont leurs propres morts ; les créatures ont un modèle plus simple.
+État : version 0.26.0-alpha, **pas encore testée en jeu** (les calculs d'équilibre sont vérifiés hors du jeu par `test.cmd`). Les PNJ vivants restent ceux du jeu de base : tout se joue à leur mort, façon Euphoria, exagérée. Presque chaque mort (tir à la tête compris) commence par une **agonie debout** : ses jambes le portent en poussant sur le sol, il se retient, fait des pas pour se rattraper quand la balle ou son élan le déséquilibrent (point de capture), mouline des bras, regarde son tireur, porte la main à sa blessure, encaisse les balles suivantes (jambe touchée qui flanche, bras qui pend, dos qui plie). Il tombe quand il perd vraiment l'équilibre ou que ses forces sont parties, se protège en tombant, puis se tord au sol. Explosions, feu et courant ont leurs propres morts ; les créatures ont un modèle plus simple.
+
+## Nouveautés 0.26.0-alpha
+
+- Validation numérique des deux côtés d'une traction ou d'un couple avant écriture ; les corps encore animés sont exclus des couples internes. Les limites négatives ou invalides sont refusées. La projection globale évite les écritures quand aucune vitesse n'a changé.
+- L'observation de stabilisation au sol mémorise la vitesse après les actions musculaires, afin de ne pas interpréter ses propres impulsions comme un nouveau choc.
+
+- Mode TerrainAware + BraceEnvironment (toujours expérimental, désactivé par défaut) : courte extrapolation balistique du tronc en deux segments, au maximum toutes les 100 ms, pour orienter le rayon de protection des mains. Le rayon de la main doit toujours retrouver une surface réelle atteignable ; aucune saisie ou poussée n'est créée par la prédiction.
+- Mode TerrainAware : échantillonnage du relief autour du point d'arrivée du pied ; les pentes fortes, bords et résultats indisponibles sont refusés. Les rayons ne constituent pas un balayage volumique de la jambe.
+
+Aucun nouvel offset mémoire ni hook. Les corrections numériques et de stabilisation sont actives par défaut. Les tests de rayons sont simulés, sans validation dans FalloutNV.exe.
 
 ## Nouveautés 0.25.0-alpha
 

@@ -19,8 +19,8 @@
 
 namespace
 {
-	constexpr UInt32 kPluginVersion = 25;            // pour xNVSE : entier qui augmente a chaque version publiee
-	constexpr const char* kVersionName = "0.25.0-alpha"; // pour les joueurs : version du paquet
+	constexpr UInt32 kPluginVersion = 26;            // pour xNVSE : entier qui augmente a chaque version publiee
+	constexpr const char* kVersionName = "0.26.0-alpha"; // pour les joueurs : version du paquet
 	constexpr const char* kPluginName = "NVReactiveRagdoll";
 
 	PluginHandle g_handle = 0xFFFFFFFF;
@@ -931,6 +931,11 @@ namespace
 		float started;
 		float previousVz, unstable;
 		bool sampled, entered, active;
+		void RememberVelocity(float vz)
+		{
+			if(sampled&&std::isfinite(vz)) previousVz=vz;
+			else if(!std::isfinite(vz)) {sampled=false;quiet=unstable=0.f;active=false;}
+		}
 		bool Observe(float dt,float h,float g,float relativeHeight,float speed,float angular,float vz,bool support,bool requireSupport)
 		{
 			if(!(dt>0.f&&h>0.f&&g>0.f)||!std::isfinite(h)||!std::isfinite(g)||!std::isfinite(speed)||!std::isfinite(vz)||
@@ -1090,6 +1095,9 @@ namespace
 		bool floorTargetInitialized[2];
 		FootObservation creatureObservation[16];
 		float creatureProbeTime;
+		V3 predictedImpact;
+		DWORD nextImpactProbe;
+		bool predictedImpactValid;
 	};
 	constexpr int kMaxMuscles = 24;
 	SInt32 KnockedState(void* actorRef); // plus bas
@@ -1563,11 +1571,26 @@ namespace
 	void AddLinVel(UInt8* rb,V3 dv) { AddVelocity(rb,hk::kLinVelocity,dv); }
 	void AddAngVel(UInt8* rb,V3 dw) { AddVelocity(rb,hk::kAngVelocity,dw); }
 
+	// Valider les deux destinations avant d'ecrire, afin de ne pas perdre
+	// la reaction opposee lorsque l'une des vitesses n'est pas finie.
+	bool AddVelocityPair(UInt8* a,UInt8* b,UInt32 offset,V3 da,V3 db)
+	{
+		if(!a||!b||a==b||!hk::IsDynamic(At<UInt8>(a,hk::kMotionType))||
+			!hk::IsDynamic(At<UInt8>(b,hk::kMotionType))||!Finite(da)||!Finite(db)) return false;
+		V3 va=Load3(a,offset)+da,vb=Load3(b,offset)+db;
+		if(!Finite(va)||!Finite(vb)) return false;
+		float* pa=&At<float>(a,offset),*pb=&At<float>(b,offset);
+		pa[0]=va.x;pa[1]=va.y;pa[2]=va.z;pb[0]=vb.x;pb[1]=vb.y;pb[2]=vb.z;
+		return true;
+	}
+
 	// Tire l'os `hand` vers target, l'os d'appui `chest` en sens inverse (ressort amorti, PD) : un muscle tire entre
 	// deux os, le corps entier n'est pas propulse.
 	void PullBody(const Body* b, int hand, int chest, V3 target, float kp, float kd, float maxDv, float strength, float dt)
 	{
-		if(hand<0||chest<0||hand==chest||!Finite(target)||!(dt>0.f)||!std::isfinite(strength)||strength<=0.f) return;
+		if(hand<0||chest<0||hand==chest||!Finite(target)||!(dt>0.f&&dt<=0.08f)||
+			!std::isfinite(strength)||strength<=0.f||!std::isfinite(kp)||!std::isfinite(kd)||
+			!std::isfinite(maxDv)||kp<0.f||kd<0.f||maxDv<=0.f) return;
 		UInt8* h = b[hand].rb;
 		UInt8* c = b[chest].rb;
 		if(!hk::IsDynamic(At<UInt8>(h,hk::kMotionType))||!hk::IsDynamic(At<UInt8>(c,hk::kMotionType))) return;
@@ -1583,8 +1606,7 @@ namespace
 		float imh = At<float>(h, hk::kInvMass), imc = At<float>(c, hk::kInvMass);
 		if(!(imh>0.f&&imc>0.f)||!std::isfinite(imh+imc)||!Finite(dv)) return;
 		V3 J = dv * (1.f / (imh + imc)); // impulsion qui change la vitesse relative de dv
-		AddLinVel(h, J * imh);
-		AddLinVel(c, J * -imc);
+		AddVelocityPair(h,c,hk::kLinVelocity,J*imh,J*-imc);
 	}
 
 	void PullHand(const Body* b, int hand, int chest, V3 target, float strength, float dt)
@@ -1615,7 +1637,10 @@ namespace
 
 	bool ApplyRelativeAngularChange(UInt8* child, UInt8* parent, V3 dw)
 	{
-		if (child == parent) return false;
+		if(!child||!parent||child==parent||!Finite(dw)||
+			!hk::IsDynamic(At<UInt8>(child,hk::kMotionType))||!hk::IsDynamic(At<UInt8>(parent,hk::kMotionType))) return false;
+		V3 ic=Load3(child,hk::kInvInertia),ip=Load3(parent,hk::kInvInertia);
+		if(!Finite(ic)||!Finite(ip)||ic.x<0.f||ic.y<0.f||ic.z<0.f||ip.x<0.f||ip.y<0.f||ip.z<0.f) return false;
 		const V3 axes[3] = {{1,0,0}, {0,1,0}, {0,0,1}};
 		M3 sum;
 		float scale = 0.f;
@@ -1633,9 +1658,7 @@ namespace
 		V3 J = V3{Dot(dw,Cross(b,c)), Dot(dw,Cross(c,a)), Dot(dw,Cross(a,b))} * (1.f / (det * scale));
 		V3 dc = WorldInvInertia(child,J), dp = WorldInvInertia(parent,J);
 		if (!std::isfinite(Len(dc)) || !std::isfinite(Len(dp))) return false;
-		AddAngVel(child,dc);
-		AddAngVel(parent,dp * -1.f);
-		return true;
+		return AddVelocityPair(child,parent,hk::kAngVelocity,dc,dp*-1.f);
 	}
 
 	// Muscle d'une articulation : ramene l'os ck vers la rotation `pose` par rapport a son parent cp (ressort amorti
@@ -1643,6 +1666,7 @@ namespace
 	// selon leur inertie : la rotation relative change de dw, rien ne tourne « tout seul ».
 	void JointMuscle(UInt8* ck, UInt8* cp, const M3& pose, V3 extra, float kp, float kd, float maxDw, float dt)
 	{
+		if(!ck||!cp||!(dt>0.f&&dt<=0.08f)||!Finite(extra)||!std::isfinite(kp)||!std::isfinite(kd)||!std::isfinite(maxDw)||kp<0.f||kd<0.f||maxDw<=0.f) return;
 		float ik = InvInertia(ck), ip = InvInertia(cp);
 		if (ik + ip <= 0.f) return;
 		M3 want = Mul(RotOf(cp), pose);                               // ou l'os devrait etre (monde)
@@ -1769,6 +1793,29 @@ namespace
 	bool RaycastEnvironment(const Body* b,int n,UInt8* source,V3 a,V3 end,V3& hit,UInt8** hitBody=nullptr)
 	{
 		return RaycastEnvironmentState(b,n,source,a,end,hit,hitBody)==RayState::Surface;
+	}
+
+	// Courte extrapolation balistique en deux segments. Aucune force n'est
+	// ajoutee au corps ; un resultat ne sert qu'a orienter un reflexe de protection.
+	bool PredictImpact(const Body* b,int n,UInt8* source,V3 p,V3 v,V3 gravity,float h,V3& hit)
+	{
+		float g=Len(gravity),speed=Len(v);
+		if(!Finite(p)||!Finite(v)||!Finite(gravity)||!(h>0.f&&g>0.f)||
+			!std::isfinite(h*g)||!std::isfinite(speed)) return false;
+		float t=fminf(0.28f,0.65f*sqrtf(h/g));
+		t=fminf(t,0.85f*h/fmaxf(0.001f,speed+0.5f*g*t));
+		if(t<0.025f) return false;
+		V3 from=p;
+		for(int j=1;j<=2;++j)
+		{
+			float s=t*j*0.5f;V3 to=p+v*s+gravity*(0.5f*s*s),point;
+			if(Len(to-from)<1e-5f) continue;
+			RayState ray=RaycastEnvironmentState(b,n,source,from,to,point);
+			if(ray==RayState::Surface) {if(!Finite(point)) return false;hit=point;return true;}
+			if(ray!=RayState::Clear) return false;
+			from=to;
+		}
+		return false;
 	}
 
 	bool ProbeSurface(const Body* b, int n, UInt8* source, V3 p, float h0, float& z,UInt8** surface=nullptr)
@@ -1929,6 +1976,21 @@ namespace
 		return std::isfinite(result);
 	}
 
+	// Mesure locale du relief autour du point de reception. Une surface trop
+	// inclinee, discontinue ou inconnue est refusee. Ce n'est pas un sweep.
+	bool LandingPatch(const Body* b,int n,UInt8* source,V3 p,float h,float z)
+	{
+		if(!(h>0.f)||!std::isfinite(z)) return false;
+		float radius=0.07f*h;
+		const V3 offsets[4]={{radius,0,0},{-radius,0,0},{0,radius,0},{0,-radius,0}};
+		float heights[4];
+		for(int k=0;k<4;++k)
+			if(!ProbeSurface(b,n,source,p+offsets[k],h,heights[k])||
+				fabsf(heights[k]-z)>0.09f*h) return false;
+		float sx=(heights[0]-heights[1])/(2.f*radius),sy=(heights[2]-heights[3])/(2.f*radius);
+		return std::isfinite(sx*sx+sy*sy)&&sx*sx+sy*sy<=0.85f*0.85f;
+	}
+
 	// Cherche une alternative proche si le pas ideal vise le vide.
 	// Un rayon horizontal peut detecter un obstacle, mais ne remplace pas un sweep de la jambe.
 	bool PlanLanding(const Body* b,int n,UInt8* source,V3 other,V3 start,V3 desired,float h0,V3& landing,float& lift)
@@ -1949,6 +2011,7 @@ namespace
 			float apex=fmaxf(p.z,start.z)+clearance;
 			V3 from={start.x,start.y,apex},to={p.x,p.y,apex},hit;
 			if(RaycastEnvironmentState(b,n,source,from,to,hit)!=RayState::Clear) continue;
+			if(!LandingPatch(b,n,source,p,h0,z)) continue;
 			landing=p; lift=clearance; return true;
 		}
 		return false;
@@ -2776,6 +2839,7 @@ namespace
 			if(!valid||!(maxDv>0.f&&maxDw>0.f)||!std::isfinite(maxDv+maxDw)) return false;
 			V3 dv[kMaxBodies],dw[kMaxBodies],p={},l={},center={};
 			float mass=0.f;
+			bool changed=false;
 			bool useSupport=false;
 			if(support) for(int k=0;k<count;++k) if(support[k]) useSupport=true;
 			for(int k=0;k<count;++k)
@@ -2784,10 +2848,12 @@ namespace
 				dv[k]=Load3(b[k].rb,hk::kLinVelocity)-e.v;
 				dw[k]=Load3(b[k].rb,hk::kAngVelocity)-e.w;
 				if(!Finite(dv[k])||!Finite(dw[k])) return Restore(b);
+				changed|=dv[k].x!=0.f||dv[k].y!=0.f||dv[k].z!=0.f||dw[k].x!=0.f||dw[k].y!=0.f||dw[k].z!=0.f;
 				p=p+dv[k]*e.mass;
 				l=l+Spin(e,dw[k])+Cross(e.pos-origin,dv[k]*e.mass);
 				if(!useSupport||support[k]) {mass+=e.mass;center=center+e.pos*e.mass;}
 			}
+			if(!changed) return true;
 			if(!Finite(p)||!Finite(l)||!(mass>0.f)||!std::isfinite(mass)||!Finite(center)) return Restore(b);
 			center=center*(1.f/mass);
 			V3 shift=p*(1.f/mass),angular=l-Cross(center-origin,p),tensor[3]={};
@@ -2927,6 +2993,7 @@ namespace
 			memset(m.armSegments,0,sizeof(m.armSegments)); memset(m.legSegments,0,sizeof(m.legSegments));
 			m.reflex=FallReflex{}; m.guardInitialized[0]=m.guardInitialized[1]=false;
 			m.floorTargetInitialized[0]=m.floorTargetInitialized[1]=false;
+			m.predictedImpactValid=false;m.nextImpactProbe=0;
 			m.creatureFeetCount=0;m.creatureHeight=0.f;m.creatureProbeTime=0.f;
 			memset(m.creatureObservation,0,sizeof(m.creatureObservation));
 			CaptureLimbLengths(m,b,n);
@@ -3341,6 +3408,16 @@ namespace
 		const char* sides[2][2] = {{"Bip01 L Hand", "Bip01 L UpperArm"}, {"Bip01 R Hand", "Bip01 R UpperArm"}};
 		V3 chestPos = BodyCenter(b[chest].rb);
 		bool protecting=adaptiveReflex&&!upright&&!writhing&&!flying;
+		if(protecting&&g_cfg.terrainAware&&g_cfg.braceEnvironment)
+		{
+			if(!m.nextImpactProbe||now>=m.nextImpactProbe)
+			{
+				m.nextImpactProbe=now+100;
+				m.predictedImpactValid=PredictImpact(b,n,b[chest].rb,chestPos,
+					Load3(b[chest].rb,hk::kLinVelocity),GravityOf(b[chest].rb),m.bodyScale,m.predictedImpact);
+			}
+		}
+		else {m.predictedImpactValid=false;m.nextImpactProbe=0;}
 		FallFrame frame={}; V3 direction={},headPos=chestPos;
 		if(protecting&&Dyn(b,pelvis))
 		{
@@ -3452,6 +3529,11 @@ namespace
 				{
 					m.braceCheck[s] = now + 100;
 					V3 rayDirection = Norm(target - sh);
+					V3 predicted=m.predictedImpact-sh;float distance=Len(predicted);
+					// Le rayon de la main doit toujours retrouver une surface atteignable.
+					// L'estimation du torse n'est jamais un objet a saisir.
+					if(m.predictedImpactValid&&std::isfinite(distance)&&distance>=0.15f*m.reach&&distance<=1.05f*m.reach)
+						rayDirection=Norm(predicted);
 					V3 hit;
 					m.braceObject[s]=nullptr;
 					m.braceValid[s] = RaycastEnvironment(b,n,b[hand].rb,sh,sh+rayDirection*m.reach,hit,&m.braceObject[s])
@@ -3507,6 +3589,7 @@ namespace
 		}
 		for (int k = 0; k < n; ++k)
 			if (touched[k]) Wake(b[k].rb);
+		if(adaptiveFloor) m.floor.RememberVelocity(Load3(b[chest].rb,hk::kLinVelocity).z);
 		if(upright&&!humanoid&&g_cfg.adaptiveDeaths&&!(g_cfg.creatureSupport&&g_cfg.terrainAware)) RememberCreatureVelocities(m,b,n);
 		// Comparer au prochain pas la vitesse apres nos propres impulsions, pas avant.
 		if(adaptiveReflex&&m.reflex.sampled)
