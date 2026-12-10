@@ -2643,9 +2643,11 @@ namespace
 				if(ProbeSurface(b,n,b[fs[s]].rb,goal,h,z))
 				{
 					goal.z=z+0.07f*h;
-					if(m.legRest[s]>0.f&&Len(goal-p)>0.97f*m.legRest[s]) continue;
-					PullBody(b,fs[s],pelvis,goal,35.f,10.f,0.8f*h/t0,fade*0.6f*m.legPower[s],dt);
-					touched[fs[s]]=touched[pelvis]=true;
+					if(m.legRest[s]<=0.f||Len(goal-p)<=0.97f*m.legRest[s])
+					{
+						PullBody(b,fs[s],pelvis,goal,35.f,10.f,0.8f*h/t0,fade*0.6f*m.legPower[s],dt);
+						touched[fs[s]]=touched[pelvis]=true;
+					}
 				}
 			}
 			if (Dyn(b,hs[s]) && sh[s]>=0 && !handOn[s])
