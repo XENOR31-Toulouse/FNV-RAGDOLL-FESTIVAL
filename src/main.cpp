@@ -19,8 +19,8 @@
 
 namespace
 {
-	constexpr UInt32 kPluginVersion = 30;            // pour xNVSE : entier qui augmente a chaque version publiee
-	constexpr const char* kVersionName = "0.30.0-alpha"; // pour les joueurs : version du paquet
+	constexpr UInt32 kPluginVersion = 31;            // pour xNVSE : entier qui augmente a chaque version publiee
+	constexpr const char* kVersionName = "0.31.0-alpha"; // pour les joueurs : version du paquet
 	constexpr const char* kPluginName = "NVReactiveRagdoll";
 
 	PluginHandle g_handle = 0xFFFFFFFF;
@@ -1152,6 +1152,7 @@ namespace
 		UInt32 taskSerial;
 		float recoveryStable;
 		float elementClock;
+		UInt32 geometrySignature;
 	};
 	constexpr int kMaxMuscles = 24;
 	SInt32 KnockedState(void* actorRef); // plus bas
@@ -1255,8 +1256,14 @@ namespace
 
 	// Les longueurs capturees sont anatomiques, independantes de la position verticale.
 	// Ne pas reduire a chaque image la longueur cible d'un membre replie.
-	void CaptureLimbLengths(MuscleTask& m,const Body* b,int n)
+	void CaptureLimbLengths(MuscleTask& m,const Body* b,int n,UInt32 signature=0)
 	{
+		m.bodyScale=m.reach=0.f;
+		memset(m.armReach,0,sizeof(m.armReach));memset(m.legRest,0,sizeof(m.legRest));
+		memset(m.armSegments,0,sizeof(m.armSegments));memset(m.legSegments,0,sizeof(m.legSegments));
+		m.geometrySignature=0;
+		if(n<=0||n>kMaxBodies) return;
+		m.geometrySignature=signature?signature:BodySignature(b,n);
 		int pelvis=PelvisOf(b,n),chest=ChestOf(b,n);
 		if(chest<0) return;
 		V3 center=BodyCenter(b[chest].rb);
@@ -1377,7 +1384,7 @@ namespace
 		dst.h0=src.h0; dst.groundZ=src.groundZ; dst.stanceWidth=src.stanceWidth;
 		dst.headFwd=src.headFwd; dst.chestForwardLocal=src.chestForwardLocal;
 		dst.creatureFeetCount=src.creatureFeetCount; dst.creatureHeight=src.creatureHeight;
-		dst.bodyScale=src.bodyScale;
+		dst.bodyScale=src.bodyScale;dst.geometrySignature=src.geometrySignature;
 		memcpy(dst.armReach,src.armReach,sizeof(dst.armReach));
 		memcpy(dst.legRest,src.legRest,sizeof(dst.legRest));
 		memcpy(dst.armSegments,src.armSegments,sizeof(dst.armSegments));
@@ -3047,6 +3054,45 @@ namespace
 		result=V3{Dot(rhs,Cross(b,c)),Dot(rhs,Cross(c,a)),Dot(rhs,Cross(a,b))}*(1.f/(det*scale));
 		return Finite(result);
 	}
+	// Portee issue de la geometrie capturee, pas des limites de contraintes
+	// Havok. Seules les variations de vitesse du plugin peuvent etre reduites.
+	struct ReachPair {int root,end;float length;};
+	int BuildReachPairs(const MuscleTask& m,const Body* b,int n,UInt32 signature,ReachPair* pairs)
+	{
+		if(!signature||m.geometrySignature!=signature) return 0;
+		int count=0,pelvis=PelvisOf(b,n);
+		for(int s=0;s<2;++s)
+		{
+			int shoulder=FindBody(b,n,s?"Bip01 R UpperArm":"Bip01 L UpperArm");
+			int hand=FindBody(b,n,s?"Bip01 R Hand":"Bip01 L Hand");
+			int foot=FindBody(b,n,s?"Bip01 R Foot":"Bip01 L Foot");
+			if(shoulder>=0&&hand>=0&&shoulder!=hand&&m.armReach[s]>0.f&&std::isfinite(m.armReach[s]))
+				pairs[count++]={shoulder,hand,m.armReach[s]};
+			if(pelvis>=0&&foot>=0&&pelvis!=foot&&m.legRest[s]>0.f&&std::isfinite(m.legRest[s]))
+				pairs[count++]={pelvis,foot,m.legRest[s]};
+		}
+		return count;
+	}
+	bool LimitExtension(V3 root,V3 end,V3 rootV,V3 endV,float rootMass,float endMass,
+		float length,float dt,V3& rootDelta,V3& endDelta)
+	{
+		if(!Finite(root)||!Finite(end)||!Finite(rootV)||!Finite(endV)||!Finite(rootDelta)||!Finite(endDelta)||
+			!(rootMass>0.f&&endMass>0.f&&length>0.f&&dt>0.f&&dt<=0.05f)||
+			!std::isfinite(rootMass+endMass+length)) return false;
+		V3 axis=end-root;float distance=Len(axis);
+		if(!(distance>1e-5f)||!std::isfinite(distance)) return false;
+		axis=axis*(1.f/distance);
+		float base=Dot(endV-rootV,axis),requested=Dot(endDelta-rootDelta,axis);
+		// Petite marge : les centres de masse ne sont pas les pivots anatomiques.
+		float allowed=fmaxf(0.f,(1.05f*length-distance)/dt-fmaxf(0.f,base));
+		if(!std::isfinite(allowed)||!std::isfinite(requested)||requested<=allowed) return false;
+		V3 correction=axis*(requested-allowed);
+		float total=rootMass+endMass;
+		// Correction centrale : moment orbital et quantite de mouvement conserves.
+		V3 a=rootDelta+correction*(endMass/total),c=endDelta-correction*(rootMass/total);
+		if(!Finite(a)||!Finite(c)) return false;
+		rootDelta=a;endDelta=c;return true;
+	}
 	struct InternalMotion
 	{
 		struct Entry
@@ -3092,7 +3138,7 @@ namespace
 		{
 			return e.inertia[0]*w.x+e.inertia[1]*w.y+e.inertia[2]*w.z;
 		}
-		bool Project(const Body* b,const bool* support,float maxDv,float maxDw,bool* touched)
+		bool Project(const Body* b,const bool* support,float maxDv,float maxDw,bool* touched,const ReachPair* pairs=nullptr,int pairCount=0,float dt=0.f)
 		{
 			if(!valid||!(maxDv>0.f&&maxDw>0.f)||!std::isfinite(maxDv+maxDw)) return false;
 			V3 dv[kMaxBodies],dw[kMaxBodies],p={},l={},center={};
@@ -3125,15 +3171,25 @@ namespace
 			// I_orbital*w = r x (w x r).
 			V3 omega={};
 			if(Len(angular)>1e-7f&&!SolveTensor(tensor,angular,omega)) return Restore(b);
+			for(int k=0;k<count;++k) if(!useSupport||support[k])
+			{
+				const Entry& e=before[k];
+				dv[k]=dv[k]-shift-Cross(omega,e.pos-center);
+				dw[k]=dw[k]-omega;
+			}
+			// Deux passes pour les jambes partageant le bassin. La correction
+			// centrale conserve P et L deja projetes. Le plafond commun suit.
+			if(pairs&&pairCount>0&&pairCount<=4)
+				for(int pass=0;pass<2;++pass) for(int i=0;i<pairCount;++i)
+				{
+					int a=pairs[i].root,c=pairs[i].end;
+					if(a<0||c<0||a>=count||c>=count||a==c) continue;
+					const Entry& x=before[a],&y=before[c];
+					LimitExtension(x.pos,y.pos,x.v,y.v,x.mass,y.mass,pairs[i].length,dt,dv[a],dv[c]);
+				}
 			float scale=1.f;
 			for(int k=0;k<count;++k)
 			{
-				const Entry& e=before[k];
-				if(!useSupport||support[k])
-				{
-					dv[k]=dv[k]-shift-Cross(omega,e.pos-center);
-					dw[k]=dw[k]-omega;
-				}
 				float v=Len(dv[k]),w=Len(dw[k]);
 				if(!std::isfinite(v)||!std::isfinite(w)) return Restore(b);
 				if(v>maxDv) scale=fminf(scale,maxDv/v);
@@ -3323,7 +3379,8 @@ namespace
 		}
 		if (m.nativeTask && !NativeFeedbackAvailable(m.ref,true)) return false;
 		UInt32 skeletonSignature=BodySignature(b,n);
-		if(m.hasPose&&(m.poseCount!=n||m.poseSignature!=skeletonSignature))
+		if((m.hasPose&&(m.poseCount!=n||m.poseSignature!=skeletonSignature))||
+			(m.geometrySignature&&m.geometrySignature!=skeletonSignature))
 		{
 			if(!m.dying) return false; // l'animation ou le squelette a change : rendre la main
 			m.hasPose=false; m.h0=0.f; m.liveBalance=false; m.recovery=false;
@@ -3334,7 +3391,8 @@ namespace
 			m.predictedImpactValid=false;m.nextImpactProbe=0;m.headDriveLocal={};m.stepAnchor={};
 			m.creatureFeetCount=0;m.creatureHeight=0.f;m.creatureProbeTime=0.f;
 			memset(m.creatureObservation,0,sizeof(m.creatureObservation));
-			CaptureLimbLengths(m,b,n);
+			ResetMotionObservations(m,now);
+			CaptureLimbLengths(m,b,n,skeletonSignature);
 			if(m.death.upTime>age) { if(m.dying) m.duration-=m.death.upTime-age; m.death.upTime=age; m.stepFoot=-1; }
 		}
 		if (m.awaitDynamic)
@@ -3355,6 +3413,7 @@ namespace
 		}
 		else m.psi.initialized=false;
 
+		if(g_cfg.adaptiveDeaths&&humanoid&&!m.nativeTask&&!m.geometrySignature) CaptureLimbLengths(m,b,n,skeletonSignature);
 		float observationDt=g_cfg.havokClock?dt:fmaxf(dt,g_clock.observationDt);
 		// force. Chute : pleine puis decroissante. Mort, en trois temps : debout (stand / stumble) a pleine force,
 		// chute ou les muscles lachent, puis au sol (writhe) avec une force faible qui s'eteint.
@@ -4002,7 +4061,8 @@ namespace
 			else if(upright&&!humanoid) memcpy(support,creatureSupports,sizeof(support));
 			float g=Len(GravityOf(b[chest].rb));
 			float h=fmaxf(0.01f,m.bodyScale);
-			internal.Project(b,support,fmaxf(10.f*g*dt,0.65f*sqrtf(h*g)*dt*60.f),6.f*dt*60.f,touched);
+			ReachPair pairs[4];int count=humanoid?BuildReachPairs(m,b,n,skeletonSignature,pairs):0;
+			internal.Project(b,support,fmaxf(10.f*g*dt,0.65f*sqrtf(h*g)*dt*60.f),6.f*dt*60.f,touched,pairs,count,dt);
 		}
 		for (int k = 0; k < n; ++k)
 			if (touched[k]) Wake(b[k].rb);
