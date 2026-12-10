@@ -1079,6 +1079,36 @@ int main()
 		Check(used==8&&budget==0&&!TakePredictionBudget(budget),"budget : aucun depassement",float(used));
 	}
 
+	// 72. courant : integration de phase continue sur differents pas.
+	{
+		V3 sums[3]={};const int fps[3]={30,60,120};
+		for(int j=0;j<3;++j)
+		{
+			float step=1.f/fps[j];
+			for(int k=1;k<=fps[j]/2;++k) sums[j]=sums[j]+OscillationImpulse(123u,k*step,step,1.5f);
+		}
+		Check(Len(sums[0]-sums[1])<2e-4f&&Len(sums[0]-sums[2])<2e-4f,
+			"courant : impulsion integree equivalente a 30/60/120 Hz",Len(sums[0]-sums[2]));
+		V3 full={};for(int k=1;k<=120;++k) full=full+OscillationImpulse(123u,k/120.f,1.f/120.f,1.5f);
+		Check(Len(full)<2e-4f,"courant : aucune derive sur une periode complete",Len(full));
+		V3 a=OscillationImpulse(123u,0.2f,0.05f,1.5f),b=OscillationImpulse(124u,0.2f,0.05f,1.5f);
+		Check(Finite(a)&&Len(a)<=4.5001f&&Len(a-b)>0.01f,"courant : amplitude bornee et phases distinctes",Len(a));
+		Check(Len(OscillationImpulse(1u,0.f,dt,1.f))==0.f&&Len(OscillationImpulse(1u,1.f,0.1f,1.f))==0.f&&
+			Len(OscillationImpulse(1u,1.f,dt,0.f))==0.f,"courant : intervalle ou force invalide refuse",0.f);
+		FakeBody x,y;InitBody(x,{0,0,0},2.f,2.f);InitBody(y,{0,1,0},4.f,4.f);
+		Check(ApplyRelativeAngularChange(x.mem,y.mem,a)&&
+			Len(Load3(x.mem,hk::kAngVelocity)*2.f+Load3(y.mem,hk::kAngVelocity)*4.f)<1e-5f,
+			"courant : couple interne conserve le moment angulaire",0.f);
+	}
+	// 73. feu : mouvement continu et direction unitaire, pas de changement abrupt de cible.
+	{
+		V3 a=FireDirection(123u,0.30f,0.30f),b=FireDirection(123u,0.301f,0.30f);
+		Check(fabsf(Len(a)-1.f)<1e-5f&&a.z>0.f&&Len(a-b)<0.04f,"feu : cible continue et bornee",Len(a-b));
+		Check(Len(a-FireDirection(124u,0.30f,0.30f))>0.01f,"feu : phases propres aux membres",1.f);
+		Check(Len(FireDirection(123u,0.1f,0.f))>0.99f&&Len(FireDirection(123u,-1.f,0.3f))==0.f,
+			"feu : periode limitee, temps invalide refuse",0.f);
+	}
+
 	// Pour information (pas un test) : ce qu'il fait selon la force de la poussee, sur 5 secondes
 	printf("\nPoussee (x h0/T0)  ->  resultat sur 5 s\n");
 	for (float push : {0.1f, 0.2f, 0.4f, 0.6f, 0.9f, 1.3f, 1.8f})

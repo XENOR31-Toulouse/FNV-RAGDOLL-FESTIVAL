@@ -1139,6 +1139,7 @@ namespace
 		bool observedKnockdown,needsKnockdown;
 		UInt32 taskSerial;
 		float recoveryStable;
+		float elementClock;
 	};
 	constexpr int kMaxMuscles = 24;
 	SInt32 KnockedState(void* actorRef); // plus bas
@@ -3226,6 +3227,34 @@ namespace
 		if(k==head) return neck>=0?0.65f:1.f;
 		return k==neck?0.35f:0.f;
 	}
+	// Phase deterministe par acteur et articulation, independante de rand() et
+	// du nombre d'images. Integre une acceleration sinusoidale sur l'intervalle.
+	float ElementPhase(UInt32 seed)
+	{
+		seed^=seed>>16;seed*=0x7feb352du;seed^=seed>>15;seed*=0x846ca68bu;seed^=seed>>16;
+		return float(seed&0xFFFFu)*(6.28318530718f/65536.f);
+	}
+	V3 OscillationImpulse(UInt32 seed,float age,float dt,float gain)
+	{
+		if(!(age>=0.f&&dt>0.f&&dt<=0.05f&&gain>0.f)||!std::isfinite(age)||!std::isfinite(gain)) return {};
+		float elapsed=fminf(age,dt),end=fmodf(age,1.f),phase=ElementPhase(seed);
+		float v[3];
+		for(int j=0;j<3;++j)
+		{
+			float w=6.28318530718f*(4.f+j),a=phase+2.0943951f*j;
+			v[j]=(cosf(a+w*(end-elapsed))-cosf(a+w*end))/w;
+		}
+		V3 result=V3{v[0],v[1],v[2]}*(gain*34.641016f); // 60/sqrt(3)
+		return Finite(result)?result:V3{0,0,0};
+	}
+	V3 FireDirection(UInt32 seed,float age,float interval)
+	{
+		if(!std::isfinite(age)||!std::isfinite(interval)||age<0.f) return {};
+		float period=2.f*Clamp(interval,0.12f,2.f),phase=ElementPhase(seed);
+		float t=6.28318530718f*fmodf(age,2.f*period)/period;
+		float angle=phase+1.4f*sinf(t+phase)+0.55f*sinf(0.5f*t+phase);
+		return Norm(V3{cosf(angle),sinf(angle),0.38f+0.32f*sinf(t+phase+1.2f)});
+	}
 	bool UpdateMuscle(MuscleTask& m, DWORD now)
 	{
 		if (!g_cfg.muscles || forms::LookupByID(m.refID) != m.ref) return false;
@@ -3414,14 +3443,44 @@ namespace
 		bool conservative=(m.dying||!m.nativeTask)&&g_cfg.adaptiveDeaths&&!(g_cfg.terrainAware&&g_cfg.braceEnvironment&&g_cfg.gripEnvironment);
 		bool creatureSupports[kMaxBodies]={};
 		if(conservative) internal.Capture(b,n);
-		int elem = m.death.element;
+		int elem=m.death.element;
+		if(elem!=kElem_None) m.elementClock+=dt;
 		// projete par une explosion : tant qu'il vole vite, bras en moulinet et jambes qui pedalent
 		bool flying = m.death.explosion && age < g_cfg.flyTime
 			&& Len(Load3(b[chest].rb, hk::kLinVelocity)) > g_cfg.flyMinSpeed;
 
 		// 4. feu : toutes les fFlailTimer s, chaque main repart vers un autre endroit du corps (elle tape les
 		//    flammes) et les jambes donnent un coup au hasard
-		if (elem == kElem_Fire && now >= m.nextFlail)
+		if(elem==kElem_Fire&&g_cfg.adaptiveDeaths)
+		{
+			// Cibles continues dans le repere du tronc ; les jambes oscillent par
+			// couples internes bornes, au lieu de recevoir des coups aleatoires.
+			UInt8* torso=b[chest].rb;
+			for(int s=0;s<2;++s)
+				m.flail[s]=ToWorld(torso,FireDirection(m.refID^(0x9e3779b9u*(s+1)),m.elementClock,g_cfg.flailTimer));
+			int kick[8],nk=0;
+			if(humanoid)
+			{
+				for(const char* leg:{"Bip01 L Calf","Bip01 R Calf"})
+					if((kick[nk]=FindBody(b,n,leg))>=0) ++nk;
+			}
+			else nk=LimbEnds(b,n,chest,kick,8);
+			for(int j=0;j<nk;++j)
+			{
+				int k=kick[j],p=b[k].parent;
+				if(p<0||p>=n||!Dyn(b,k)||!Dyn(b,p)) continue;
+				float gain=fmaxf(0.f,g_cfg.fireLegKick);
+				if(!(gain>0.f)||!std::isfinite(gain)) continue;
+				V3 want=ToWorld(torso,FireDirection(m.refID^(0x85ebca6bu*(k+1)),m.elementClock,g_cfg.flailTimer))*gain;
+				V3 rel=Load3(b[k].rb,hk::kAngVelocity)-Load3(b[p].rb,hk::kAngVelocity);
+				V3 dw=(want-rel)*((1.f-expf(-8.f*dt))*strength);
+				float mag=Len(dw),cap=gain*dt*60.f;
+				if(!std::isfinite(mag)||!std::isfinite(cap)||mag<1e-6f) continue;
+				if(mag>cap) dw=dw*(cap/mag);
+				if(ApplyRelativeAngularChange(b[k].rb,b[p].rb,dw)) touched[k]=touched[p]=true;
+			}
+		}
+		else if(elem==kElem_Fire&&now>=m.nextFlail)
 		{
 			m.nextFlail = now + (DWORD)(g_cfg.flailTimer * 1000.f);
 			for (V3& f : m.flail) f = Norm(RandomDir() + V3{0, 0, 0.6f});
@@ -3443,15 +3502,29 @@ namespace
 			}
 		}
 
-		// 5. electricite : chaque os tremble, a chaque image
-		if (elem == kElem_Shock)
+		// 5. electricite : oscillations de phase continue, sans impulsion
+		// additionnelle du seul fait que le framerate augmente.
+		if(elem==kElem_Shock)
 		{
-			float shake = g_cfg.shockShake * strength * (dt * 60.f);
-			for (int k = 0; k < n; ++k)
+			if(g_cfg.adaptiveDeaths)
 			{
-				if (!hk::IsDynamic(At<UInt8>(b[k].rb, hk::kMotionType))) continue;
-				AddAngVel(b[k].rb, RandomDir() * shake);
-				touched[k] = true;
+				for(int k=0;k<n;++k)
+				{
+					int p=b[k].parent;
+					if(p<0||p>=n||!Dyn(b,k)||!Dyn(b,p)) continue;
+					V3 dw=OscillationImpulse(m.refID^(0x9e3779b9u*(k+1)),m.elementClock,dt,g_cfg.shockShake*strength);
+					if(Len(dw)>1e-6f&&ApplyRelativeAngularChange(b[k].rb,b[p].rb,dw)) touched[k]=touched[p]=true;
+				}
+			}
+			else
+			{
+				float shake=g_cfg.shockShake*strength*(dt*60.f);
+				for(int k=0;k<n;++k)
+				{
+					if(!Dyn(b,k)) continue;
+					AddAngVel(b[k].rb,RandomDir()*shake);
+					touched[k]=true;
+				}
 			}
 		}
 
@@ -4217,6 +4290,7 @@ namespace
 		DWORD deathTick;   // premiere fois qu'on l'a vu mort : un coup bien apres = tir sur un cadavre
 		void* ref;
 		bool deathImpulseApplied;
+		float shockPhase;
 	};
 	constexpr int kMaxStates = 64;
 	ActorState g_states[kMaxStates] = {};
@@ -4468,8 +4542,9 @@ namespace
 		{
 			DWORD& until = elem == kElem_Fire ? st.burnUntil : st.shockUntil;
 			float time = elem == kElem_Fire ? g_cfg.burnTime : g_cfg.shockTime;
-			elemStagger = until <= now;
-			until = now + (DWORD)(time * 1000.f);
+			elemStagger=until<=now;
+			if(elem==kElem_Shock&&elemStagger) st.shockPhase=0.f;
+			until=now+(DWORD)(time*1000.f);
 		}
 
 		// etape 5 : facon de mourir (etape 6 : et chute) ; le feu et le courant remplacent main sur la plaie et debout
@@ -4646,8 +4721,20 @@ namespace
 				int parts[9];
 				int np = LimbRoots(b, n, chest, PelvisOf(b, n), parts, 8);
 				if (chest >= 0) parts[np++] = chest;
-				for (int j = 0; j < np; ++j)
-					ApplyImpulse(b[parts[j]].rb, RandomDir() * (g_cfg.livingShake * g_clock.dt * 60.f), BodyCenter(b[parts[j]].rb));
+				s.shockPhase+=g_clock.dt;
+				for(int j=0;j<np;++j)
+				{
+					int k=parts[j];
+					if(!Dyn(b,k)) continue;
+					if(g_cfg.adaptiveDeaths)
+					{
+						int p=b[k].parent;
+						if(p<0||p>=n||!ContactMotionKnown(b[p].rb)) continue;
+						V3 J=OscillationImpulse(s.refID^(0x9e3779b9u*(k+1)),s.shockPhase,g_clock.dt,g_cfg.livingShake);
+						if(Len(J)>1e-6f) ApplyContactPair(b[k].rb,b[p].rb,J,BodyCenter(b[k].rb));
+					}
+					else ApplyImpulse(b[k].rb,RandomDir()*(g_cfg.livingShake*g_clock.dt*60.f),BodyCenter(b[k].rb));
+				}
 			}
 		}
 	}
