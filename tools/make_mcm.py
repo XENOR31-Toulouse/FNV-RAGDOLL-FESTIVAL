@@ -24,6 +24,8 @@ SECONDS = ("float", 0, 10, 0.1)
 PAGES = [
     ("General", [
         ("General", "bEnabled", "Mod actif", "Active ou coupe tout le mod.", B),
+        ("General", "bNativeFeedback", "Feedback physique natif (experimental)", "Exige les reactions et equilibre des vivants. Active le feedback du profil moteur, sans forcer ses os.", B),
+        ("General", "bRecoveryAssist", "Preparation du relever (experimental)", "Exige reactions des vivants et terrain. Aide les appuis avant le relever gere par le jeu.", B),
         ("General", "bLivingBalance", "Equilibre des vivants (experimental)", "Exige Reactions des vivants. Agit seulement sur les corps deja dynamiques, sans forcer le ragdoll.", B),
         ("General", "bLivingReactions", "Reactions des vivants",
          "Desactive : les PNJ vivants restent ceux du jeu de base, tout se joue a la mort. Active : ils tressaillent, titubent, tombent.", B),
@@ -60,6 +62,8 @@ PAGES = [
         ("Balance", "fFallPose", "Pose gardee en tombant", "0 = tombe comme un sac.", "float", 0, 1, 0.05),
     ]),
     ("Agonie : equilibre et pas", [
+        ("Stand", "bGripEnvironment", "Accroche des mains (experimental)", "Exige terrain et appui des mains. Ressort sur contact reel, limite en force et duree.", B),
+        ("Stand", "bHavokClock", "Temps de simulation Havok (experimental)", "N'applique le controleur que si le temps PSI a avance. Pas de hook des sous-pas.", B),
         ("Stand", "bBraceEnvironment", "Appui des mains (experimental)", "Exige Contacts et terrain. Oriente la main vers une surface accessible pendant une chute, sans contrainte de saisie.", B),
         ("Stand", "bTerrainAware", "Contacts et terrain (experimental)", "Exige un contact physique du pied et cherche le sol avant chaque pas. A tester en jeu ; desactiver en cas de probleme.", B),
         ("Stand", "fGrip", "Adherence des pieds", "Plus bas = il fait des pas plus vite ; plus haut = il encaisse sur place.", "float", 0, 1.5, 0.05),
@@ -124,6 +128,7 @@ PAGES = [
         ("Explosions", "fKnockdownMult", "Explosion : chute (vivant)", "Reactions des vivants seulement.", "float", 0, 5, 0.1),
     ]),
     ("Creatures", [
+        ("Creatures", "bContactSupport", "Creatures : appuis de contact (experimental)", "Exige terrain. Les membres en contact portent le corps par action et reaction.", B),
         ("Creatures", "bEnabled", "Creatures actives", "Les creatures meurent aussi facon Euphoria.", B),
         ("Creatures", "bMuscles", "Creatures : muscles", "Raideur et gestes a la mort.", B),
         ("Creatures", "bStagger", "Creatures : tituber (vivant)", "Reactions des vivants seulement.", B),

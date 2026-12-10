@@ -204,6 +204,15 @@ namespace hk
 	constexpr float kGameToHavok = 1.0f / 7.0f;
 }
 
+// ---- Fonctions natives confirmees par fnv_decomp (PC 1.4.0.525) ----
+namespace nativephysics
+{
+	constexpr UInt32 kSetFeedbackActive = 0x00C7B6A0;
+	constexpr UInt32 kFeedbackAvailable = 0x28C, kFeedbackEnabled = 0x28D, kFeedbackActive = 0x28E;
+	constexpr UInt32 kWorldSimulation = 0x08, kSimulationWorld = 0x0C, kSimulationPsiTime = 0x18;
+	// hkpWorld::stepDeltaTime = 0x00C91B10 ; pas patche (thread physique / sous-pas).
+}
+
 // ---- Horloge moteur (xNVSE GameAPI.h/.cpp, Hooks_Gameplay.cpp) ----
 namespace gameclock
 {

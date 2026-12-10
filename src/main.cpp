@@ -19,8 +19,8 @@
 
 namespace
 {
-	constexpr UInt32 kPluginVersion = 12;            // pour xNVSE : entier qui augmente a chaque version publiee
-	constexpr const char* kVersionName = "0.12.0-alpha"; // pour les joueurs : version du paquet
+	constexpr UInt32 kPluginVersion = 16;            // pour xNVSE : entier qui augmente a chaque version publiee
+	constexpr const char* kVersionName = "0.16.0-alpha"; // pour les joueurs : version du paquet
 	constexpr const char* kPluginName = "NVReactiveRagdoll";
 
 	PluginHandle g_handle = 0xFFFFFFFF;
@@ -51,6 +51,8 @@ namespace
 	struct Config
 	{
 		bool enabled = true;
+		bool nativeFeedback = false; // activation native du feedback, experimental
+		bool recoveryAssist = false; // preparation physique du relever vanilla
 		bool livingBalance = false;  // experimental : seulement un ragdoll deja dynamique
 		bool livingReactions = false; // 0 : les vivants restent ceux du jeu de base, tout se joue a la mort
 		bool verbose = true;
@@ -111,6 +113,9 @@ namespace
 		// Equilibre des humains. Tout est sans unite : les longueurs en hauteur de bassin (h0), les temps en
 		// T0 = racine(h0 / gravite), le temps de chute naturel du corps. Les reglages valent donc quelle que soit
 		// l'echelle du moteur physique.
+		bool havokClock = false; // echantillonnage du temps PSI, aucun hook
+		bool gripEnvironment = false; // ressort d'accroche limite, avec contact
+		bool creatureSupport = false; // appuis des creatures confirmes par contacts
 		bool braceEnvironment = false; // experimental : mains vers une surface accessible
 		bool terrainAware = false;  // experimental : contacts Havok et raycasts, a valider en jeu
 		float legStiffness = 16.f;    // ressort des jambes (x gravite / h0)
@@ -243,6 +248,11 @@ namespace
 		c.grabPull = IniFloat("Death", "fGrabPull", c.grabPull);
 		c.livingReactions = IniInt("General", "bLivingReactions", 0) != 0;
 		c.livingBalance = IniInt("General", "bLivingBalance", 0) != 0;
+		c.nativeFeedback = IniInt("General", "bNativeFeedback", 0) != 0;
+		c.recoveryAssist = IniInt("General", "bRecoveryAssist", 0) != 0;
+		c.havokClock = IniInt("Stand", "bHavokClock", 0) != 0;
+		c.gripEnvironment = IniInt("Stand", "bGripEnvironment", 0) != 0;
+		c.creatureSupport = IniInt("Creatures", "bContactSupport", 0) != 0;
 		c.braceEnvironment = IniInt("Stand", "bBraceEnvironment", 0) != 0;
 		c.headshotLimp = IniInt("Death", "bHeadshotLimp", 0) != 0;
 		c.balance = IniInt("Balance", "bEnabled", 1) != 0;
@@ -786,6 +796,31 @@ namespace
 
 	bool Chance(float p) { return p > 0.f && (float)rand() / RAND_MAX < p; }
 
+	// Chaque ancre est validee par la liste de contacts courante avant lecture du corps externe.
+	struct GripState
+	{
+		UInt8* other;
+		V3 localAnchor;
+		DWORD start, cooldown;
+	};
+	struct PsiSample
+	{
+		const void* world;
+		float last;
+		bool initialized;
+		// 0 = aucune avance, -1 = nouveau monde, horloge invalide ou recalage.
+		float Advance(const void* w, float time)
+		{
+			if (!w || !std::isfinite(time)) { initialized = false; return -1.f; }
+			if (!initialized || world != w || time < last || time-last > 0.25f)
+			{ world=w; last=time; initialized=true; return -1.f; }
+			float dt=time-last;
+			if (dt < 0.00001f) return 0.f;
+			last=time;
+			return dt > 0.05f ? 0.05f : dt;
+		}
+	};
+
 	struct MuscleTask
 	{
 		UInt32 refID;    // 0 = case libre
@@ -829,9 +864,18 @@ namespace
 		DWORD braceCheck[2];
 		V3 braceTarget[2];
 		bool braceValid[2];
+		UInt8* braceObject[2];
+		GripState grip[2];
+		PsiSample psi;
+		bool awaitDynamic;
+		bool livePose;
+		bool recovery;
+		V3 chestForwardLocal;
+		DWORD recoveryStart;
 	};
 	constexpr int kMaxMuscles = 8;
 	SInt32 KnockedState(void* actorRef); // plus bas
+	bool IsHighProcess(void* actorRef);
 	MuscleTask g_muscles[kMaxMuscles] = {};
 
 	void ClearMuscles() { memset(g_muscles, 0, sizeof(g_muscles)); }
@@ -882,25 +926,26 @@ namespace
 		m.stanceWidth = Len(d);
 		float heading = At<float>(m.ref, refr::kRot + 8);
 		if (head >= 0) m.headFwd = ToLocal(b[head].rb, V3{sinf(heading), cosf(heading), 0.f});
+		m.chestForwardLocal = ToLocal(b[chest].rb,V3{sinf(heading),cosf(heading),0.f});
 		return true;
 	}
 
-	void StartMuscles(void* target, bool dying, V3 fallDir, const DeathStyle* death)
+	MuscleTask* StartMuscles(void* target, bool dying, V3 fallDir, const DeathStyle* death, bool waitDynamic = false)
 	{
-		if (!g_cfg.muscles || (dying ? !g_cfg.musclesOnDeath : !g_cfg.musclesOnKnockdown)) return;
-		if (At<UInt8>(target, form::kTypeID) == form::kType_Creature && !g_cfg.creatureMuscles) return;
+		if (!g_cfg.muscles || (dying ? !g_cfg.musclesOnDeath : !g_cfg.musclesOnKnockdown)) return nullptr;
+		if (At<UInt8>(target, form::kTypeID) == form::kType_Creature && !g_cfg.creatureMuscles) return nullptr;
 		MuscleTask* slot = nullptr;
 		for (MuscleTask& m : g_muscles)
 		{
 			if (m.refID == RefID(target))
 			{
-				if (m.dying || !dying) return; // un nouvel impact ne relance pas la reaction en cours
+				if (m.dying || !dying) return nullptr; // un nouvel impact ne relance pas la reaction en cours
 				slot = &m;
 				break;
 			}
 			if (!slot && !m.refID) slot = &m;
 		}
-		if (!slot) return; // trop de PNJ au sol en meme temps : les suivants tombent sans muscles
+		if (!slot) return nullptr; // trop de PNJ au sol en meme temps : les suivants tombent sans muscles
 		fallDir.z = 0.f;
 		DeathStyle ds = death ? *death : DeathStyle{};
 		if (!dying)
@@ -912,7 +957,7 @@ namespace
 		if (dying && ds.limp && !ds.element)
 		{
 			if (g_cfg.verbose) Log("Muscles de %08X : aucun (tir a la tete, s'effondre net)", RefID(target));
-			return;
+			return nullptr;
 		}
 		// mort : agonie debout (balance), puis chute, puis au sol (writhe)
 		float duration = dying ? ds.upTime + g_cfg.muscleDeathTime + (ds.writhe ? g_cfg.writheTime : 0.f) : g_cfg.muscleTime;
@@ -928,7 +973,9 @@ namespace
 			slot->legPower[s] = ds.hitLeg == s + 1 ? g_cfg.woundedLimb : 1.f;
 			slot->armPower[s] = ds.hitArm == s + 1 ? g_cfg.woundedLimb : 1.f;
 		}
-		if (ds.balance && (!CapturePose(*slot) || (!dying && slot->h0 <= 0.f)))
+		bool wantPose = ds.balance || (!dying && (waitDynamic || g_cfg.recoveryAssist));
+		bool poseOk = wantPose && CapturePose(*slot);
+		if (ds.balance && (!poseOk || (!dying && slot->h0 <= 0.f)))
 		{
 			// pas debout au moment de mourir (assis, couche, deja a terre) : il tombe sans agonie debout
 			if (dying) slot->duration -= slot->death.upTime;
@@ -936,12 +983,54 @@ namespace
 			slot->death.balance = ds.balance = false;
 		}
 		slot->liveBalance = !dying && slot->death.balance;
+		slot->livePose = !dying && poseOk && waitDynamic;
+		slot->recovery = !dying && poseOk && slot->h0 > 0.f && g_cfg.recoveryAssist;
+		slot->awaitDynamic = !dying && waitDynamic;
+		if (slot->recovery && slot->duration < 2.5f) slot->duration = 2.5f;
 		if (slot->liveBalance && slot->duration < slot->death.upTime + 0.35f) slot->duration = slot->death.upTime + 0.35f;
 		if (g_cfg.verbose)
 			Log("Muscles de %08X : debut (%s%s%s%s%s%s%s%s), %.1f s", slot->refID, dying ? "mort" : "chute",
 				ds.balance ? (dying ? ", agonie debout" : ", equilibre vivant") : "", ds.writhe ? ", se tord au sol" : "",
 				ds.grab ? ", main sur la plaie : " : "", ds.grab ? ds.wound : "",
-				ds.element ? ", " : "", ElementName(ds.element), ds.explosion ? ", projete" : "", duration);
+				ds.element ? ", " : "", ElementName(ds.element), ds.explosion ? ", projete" : "", slot->duration);
+		return slot;
+	}
+
+	// L'activation native conserve les selections d'os, contraintes et timeout du jeu.
+	// Ne force jamais EnableRagdollFeedback : respecter la configuration et le profil de l'acteur.
+	bool ActivateNativeFeedback(void* actorRef)
+	{
+#ifndef RR_TEST
+		__try
+		{
+			if (!IsHighProcess(actorRef) || KnockedState(actorRef) != 0 || IsDead(actorRef)) return false;
+			void* ctrl = At<void*>(actorRef,actor::kRagdollController);
+			if (!ctrl || !At<UInt8>(ctrl,nativephysics::kFeedbackAvailable) ||
+				!At<UInt8>(ctrl,nativephysics::kFeedbackEnabled)) return false;
+			if (!At<UInt8>(ctrl,nativephysics::kFeedbackActive))
+				((void(__thiscall*)(void*,bool))nativephysics::kSetFeedbackActive)(ctrl,true);
+			return At<UInt8>(ctrl,nativephysics::kFeedbackActive) != 0;
+		}
+		__except(EXCEPTION_EXECUTE_HANDLER)
+		{
+			Log("ERREUR : activation native du feedback %08X",GetExceptionCode());
+			return false;
+		}
+#else
+		(void)actorRef; return false;
+#endif
+	}
+	bool RequestLiveFeedback(void* actorRef,V3 dir,const DeathStyle& ds)
+	{
+		MuscleTask* task = StartMuscles(actorRef,false,dir,&ds,true);
+		if (!task) return false;
+		if (!ActivateNativeFeedback(actorRef))
+		{
+			task->refID=0;
+			return false;
+		}
+		if (g_cfg.verbose) Log("Feedback natif %08X : activation, attente des os dynamiques",task->refID);
+		return true;
 	}
 
 	// Une balle encaissee pendant l'agonie debout, sur l'os i au point p (reaction « shot » d'Euphoria) :
@@ -1166,10 +1255,10 @@ namespace
 	// internal/jip_core.cpp (RayCastData/_GetRayCastObject, GPL-3), avec le groupe du pied.
 	// Refuse un hit inconnu, un acteur ou le propre corps ; aucun changement du monde physique.
 	// Experimental : le filtre et la validite du cdBody doivent etre confirmes dans FalloutNV.exe.
-	bool RaycastEnvironment(const Body* b, int n, UInt8* source, V3 a, V3 end, V3& hit)
+	bool RaycastEnvironment(const Body* b, int n, UInt8* source, V3 a, V3 end, V3& hit, UInt8** hitBody = nullptr)
 	{
 #ifdef RR_TEST
-		(void)b; (void)n; (void)source; (void)a; (void)end; (void)hit;
+		(void)b; (void)n; (void)source; (void)a; (void)end; (void)hit; (void)hitBody;
 		return false; // aucun monde Havok dans le mannequin
 #else
 		__try
@@ -1198,7 +1287,9 @@ namespace
 				{
 					if (!IsSupportSurface(b, n, source, cd - hk::kCdBody)) return false;
 					hit = a + (end - a) * fraction;
-					return std::isfinite(Len(hit));
+					if (!std::isfinite(Len(hit))) return false;
+					if (hitBody) *hitBody = cd - hk::kCdBody;
+					return true;
 				}
 				cd = parent;
 			}
@@ -1238,6 +1329,85 @@ namespace
 		if (!std::isfinite(len) || !std::isfinite(reach) || reach <= 0.f || len < reach*0.15f || len > reach) return false;
 		target = hit - d * (0.06f * reach / len);
 		return true;
+	}
+
+	// L'adresse cachee n'est jamais dereferencee avant de la retrouver dans les contacts actuels.
+	UInt8* CurrentGripContact(const Body* b,int n,UInt8* hand,UInt8* expected)
+	{
+		if (!expected) return nullptr;
+		__try
+		{
+			const UInt8* arr=At<const UInt8*>(hand,hk::kContactsArr);
+			UInt16 count=At<UInt16>(hand,hk::kContactsSize), cap=At<UInt16>(hand,hk::kContactsCap);
+			if (!arr || count>cap || count>128) return nullptr;
+			for (UInt16 i=0;i<count;++i)
+			{
+				UInt8* rb=At<UInt8*>(arr+i*hk::kContactStride,hk::kContactBody);
+				if (rb==expected && IsSupportSurface(b,n,hand,rb)) return rb;
+			}
+			return nullptr;
+		}
+		__except(EXCEPTION_EXECUTE_HANDLER) { return nullptr; }
+	}
+	bool GripImpulse(V3 error,V3 relativeV,float reach,float mass,float gravity,float dt,V3& J)
+	{
+		float stretch=Len(error);
+		if (!(reach>0.f && mass>0.f && gravity>0.f && dt>0.f) || !std::isfinite(stretch) ||
+			!std::isfinite(Len(relativeV)) || stretch>0.22f*reach) return false;
+		V3 force=(error*65.f-relativeV*12.f)*mass;
+		float limit=mass*gravity*3.f, mag=Len(force);
+		if (!std::isfinite(mag) || mag>limit*2.5f) return false; // lache si surcharge, pas de colle infinie
+		if (mag>limit) force=force*(limit/mag);
+		J=force*dt;
+		return true;
+	}
+	void ReleaseGrip(GripState& grip,DWORD now)
+	{
+		grip.other=nullptr;
+		grip.cooldown=now+180;
+	}
+	bool UpdateGrip(MuscleTask& m,const Body* b,int n,int hand,int s,V3 shoulder,float dt,DWORD now)
+	{
+		GripState& grip=m.grip[s];
+		UInt8* h=b[hand].rb;
+		V3 p=BodyCenter(h);
+		if (m.armPower[s]<0.35f || m.reach<=0.f) { if(grip.other) ReleaseGrip(grip,now); return false; }
+		if (!grip.other)
+		{
+			if (now<grip.cooldown || !m.braceValid[s]) return false;
+			UInt8* other=CurrentGripContact(b,n,h,m.braceObject[s]);
+			if (!other || Len(p-m.braceTarget[s])>0.20f*m.reach) return false;
+			grip.other=other;
+			grip.localAnchor=ToLocal(other,p-BodyCenter(other));
+			grip.start=now;
+			if (g_cfg.verbose) Log("Main %d de %08X : accroche de contact",s,m.refID);
+		}
+		UInt8* other=CurrentGripContact(b,n,h,grip.other);
+		if (!other || now-grip.start>450) { ReleaseGrip(grip,now); return false; }
+		V3 anchor=BodyCenter(other)+ToWorld(other,grip.localAnchor);
+		if (Len(anchor-shoulder)>1.10f*m.reach) { ReleaseGrip(grip,now); return false; }
+		V3 otherV=Load3(other,hk::kLinVelocity)+Cross(Load3(other,hk::kAngVelocity),anchor-BodyCenter(other));
+		V3 rel=Load3(h,hk::kLinVelocity)-otherV,J;
+		if (!GripImpulse(anchor-p,rel,m.reach,MassOf(h),Len(GravityOf(h)),dt,J))
+		{ ReleaseGrip(grip,now); return false; }
+		J=J*m.armPower[s];
+		// Les deux impulsions ont le meme point monde ; action/reaction sur un objet mobile.
+		V3 at=(p+anchor)*0.5f;
+		if (!ApplyImpulse(h,J,at)) { ReleaseGrip(grip,now); return false; }
+		if (hk::IsDynamic(At<UInt8>(other,hk::kMotionType))) ApplyImpulse(other,J*-1.f,at);
+		return true;
+	}
+
+	float SamplePhysicsDelta(MuscleTask& m,UInt8* rb)
+	{
+		__try
+		{
+			void* world=At<void*>(rb,hkworld::kWorldOfObject);
+			void* sim=world ? At<void*>(world,nativephysics::kWorldSimulation) : nullptr;
+			if (!sim || At<void*>(sim,nativephysics::kSimulationWorld)!=world) return -1.f;
+			return m.psi.Advance(world,At<float>(sim,nativephysics::kSimulationPsiTime));
+		}
+		__except(EXCEPTION_EXECUTE_HANDLER) { m.psi.initialized=false; return -1.f; }
 	}
 
 	// Conserve la hauteur du centre du pied au-dessus de la surface ; refuse les marches
@@ -1487,13 +1657,120 @@ namespace
 		return true;
 	}
 
+	// Preparation du relever : ramener pieds et mains au sol, puis aider le bassin a monter
+	// uniquement si un membre porte. Aucun changement de knockedState, le jeu decide de se relever.
+	enum class RecoveryStage { Wait, Tuck, Brace, Raise, Handoff };
+	RecoveryStage ChooseRecovery(float height,float tilt,float speed,float h0,float t0,bool supported,bool faceUp)
+	{
+		if (!(h0>0.f && t0>0.f) || !std::isfinite(height) || !std::isfinite(tilt) || !std::isfinite(speed))
+			return RecoveryStage::Wait;
+		if (height>0.72f*h0 && tilt>0.65f) return RecoveryStage::Handoff;
+		if (speed>0.65f*h0/t0) return RecoveryStage::Wait;
+		if (faceUp && height<0.45f*h0) return RecoveryStage::Tuck;
+		return supported ? RecoveryStage::Raise : RecoveryStage::Brace;
+	}
+	bool RecoverHumanoid(MuscleTask& m,const Body* b,int n,int chest,int pelvis,float dt,DWORD now,bool* touched)
+	{
+		if (!Dyn(b,chest) || !Dyn(b,pelvis) || m.h0<=0.f) return false;
+		float g=Len(GravityOf(b[chest].rb)),h=m.h0,t0=sqrtf(h/g);
+		V3 p=BodyCenter(b[pelvis].rb),c=BodyCenter(b[chest].rb);
+		float ground;
+		if (!ProbeSurface(b,n,b[pelvis].rb,p,h,ground)) return false;
+		const char* feet[2]={"Bip01 L Foot","Bip01 R Foot"};
+		const char* hands[2]={"Bip01 L Hand","Bip01 R Hand"};
+		const char* shoulders[2]={"Bip01 L UpperArm","Bip01 R UpperArm"};
+		int fs[2],hs[2],sh[2],support=-1;
+		for(int s=0;s<2;++s)
+		{
+			fs[s]=FindBody(b,n,feet[s]); hs[s]=FindBody(b,n,hands[s]); sh[s]=FindBody(b,n,shoulders[s]);
+			if (Dyn(b,fs[s]) && FootHasFloor(b,n,b[fs[s]].rb,h)) support=fs[s];
+		}
+		V3 spine=Norm(c-p),forward=Norm(ToWorld(b[chest].rb,m.chestForwardLocal));
+		RecoveryStage stage=ChooseRecovery(p.z-ground,spine.z,Len(Load3(b[chest].rb,hk::kLinVelocity)),h,t0,support>=0,forward.z>0.45f);
+		if(stage==RecoveryStage::Wait || stage==RecoveryStage::Handoff) return false;
+		if (!m.recoveryStart) { m.recoveryStart=now; if(g_cfg.verbose) Log("Relever %08X : preparation physique",m.refID); }
+		if (now-m.recoveryStart>1100) return false;
+		V3 horizontal=spine; horizontal.z=0;
+		if (Len(horizontal)<0.1f) { horizontal=m.fallDir; horizontal.z=0; }
+		if (Len(horizontal)<0.1f) horizontal={0,1,0};
+		horizontal=Norm(horizontal);
+		V3 side=Cross(horizontal,V3{0,0,1});
+		float fade=1.f-Clamp(float(now-m.recoveryStart)/1100.f,0.f,1.f);
+		for(int s=0;s<2;++s)
+		{
+			float sign=s?1.f:-1.f;
+			if (Dyn(b,fs[s]) && fs[s]!=support)
+			{
+				V3 goal=p-horizontal*(0.30f*h)+side*(sign*0.15f*h); float z;
+				if(ProbeSurface(b,n,b[fs[s]].rb,goal,h,z))
+				{
+					goal.z=z+0.07f*h;
+					PullBody(b,fs[s],pelvis,goal,35.f,10.f,0.8f*h/t0,fade*0.6f*m.legPower[s],dt);
+					touched[fs[s]]=touched[pelvis]=true;
+				}
+			}
+			if (Dyn(b,hs[s]) && sh[s]>=0)
+			{
+				V3 shoulder=BodyCenter(b[sh[s]].rb),goal=shoulder+side*(sign*0.13f*h);
+				float z;
+				if(ProbeSurface(b,n,b[hs[s]].rb,goal,h,z))
+				{
+					goal.z=z+0.06f*h;
+					if(Len(goal-shoulder)<0.72f*h)
+					{
+						PullBody(b,hs[s],chest,goal,40.f,10.f,h/t0,fade*0.6f*m.armPower[s],dt);
+						touched[hs[s]]=touched[chest]=true;
+					}
+				}
+			}
+		}
+		if(stage==RecoveryStage::Raise && support>=0)
+		{
+			V3 goal=p; goal.z=ground+0.65f*h;
+			PullBody(b,pelvis,support,goal,22.f,9.f,0.5f*h/t0,fade*0.5f,dt);
+			touched[pelvis]=touched[support]=true;
+		}
+		return true;
+	}
+
+	// Le modele des creatures utilise les extremites réellement en contact. Impulsions internes opposees,
+	// sans annulation de la gravite dans le vide. Cas inconnus : abandon de l'appui, pas de flottement.
+	bool CreatureContactSupport(const Body* b,int n,int chest,float vital,float dt,bool* touched)
+	{
+		int ends[16]; int ne=LimbEnds(b,n,chest,ends,16);
+		bool supports[kMaxBodies]={}; float lowerMass=0.f, upperMass=0.f;
+		V3 c=BodyCenter(b[chest].rb);
+		for(int j=0;j<ne;++j)
+		{
+			int k=ends[j];
+			if (!Dyn(b,k) || BodyCenter(b[k].rb).z>=c.z || !HasSupportContact(b,n,b[k].rb)) continue;
+			if(supports[k]) continue;
+			float mass=MassOf(b[k].rb);
+			if(!(mass>0.f)) continue;
+			supports[k]=true; lowerMass+=mass;
+		}
+		for(int k=0;k<n;++k) if(Dyn(b,k)&&!supports[k]) upperMass+=MassOf(b[k].rb);
+		if (!(lowerMass>0.f&&upperMass>0.f)) return false;
+		V3 gravity=GravityOf(b[chest].rb);
+		V3 dv=gravity*(-Clamp(g_cfg.balanceSupport*vital,0.f,1.f)*dt);
+		float ratio=upperMass/lowerMass,cap=10.f*Len(gravity)*dt;
+		if (Len(dv)*ratio>cap) dv=dv*(cap/(Len(dv)*ratio));
+		for(int k=0;k<n;++k) if(Dyn(b,k))
+		{
+			AddLinVel(b[k].rb,supports[k]?dv*-ratio:dv);
+			touched[k]=true;
+		}
+		return true;
+	}
+
 	// Renvoie false quand la tache est finie
 	bool UpdateMuscle(MuscleTask& m, DWORD now)
 	{
 		if (forms::LookupByID(m.refID) != m.ref) return false;
 		float age = (now - m.start) / 1000.f;
 		if (age > m.duration) return false;
-		if (!m.dying && (IsDead(m.ref) || !g_cfg.livingReactions || KnockedState(m.ref) == 6)) return false;
+		SInt32 knocked=m.dying ? 0 : KnockedState(m.ref);
+		if (!m.dying && (IsDead(m.ref) || !g_cfg.livingReactions || knocked < 0 || knocked >= 3)) return false;
 		if (m.liveBalance && !g_cfg.livingBalance) return false;
 		float dt = (now - m.last) / 1000.f;
 		m.last = now;
@@ -1503,9 +1780,29 @@ namespace
 		Body b[kMaxBodies];
 		int n = CollectBodies(m.ref, b);
 		int chest = ChestOf(b, n);
-		if (chest < 0 || !hk::IsDynamic(At<UInt8>(b[chest].rb, hk::kMotionType))) return false; // plus de ragdoll
 		bool humanoid = IsHumanoid(b, n);
 		int pelvis = PelvisOf(b, n);
+		if (!Dyn(b,chest))
+		{
+			// Feedback partiel : quelques membres dynamiques, mais pas de torse. Attendre au plus 250 ms.
+			return m.awaitDynamic && now-m.start<=250;
+		}
+		if (m.awaitDynamic)
+		{
+			m.awaitDynamic=false; m.start=m.last=now; age=0.f;
+			bool full=Dyn(b,pelvis)&&Dyn(b,FindBody(b,n,"Bip01 L Foot"))&&Dyn(b,FindBody(b,n,"Bip01 R Foot"))
+				&&Dyn(b,FindBody(b,n,"Bip01 L Calf"))&&Dyn(b,FindBody(b,n,"Bip01 R Calf"));
+			if(!full) { m.liveBalance=false; m.death.upTime=0.f; }
+		}
+		if (g_cfg.havokClock)
+		{
+			float physicsDt=SamplePhysicsDelta(m,b[chest].rb);
+			if (physicsDt==0.f) return true;
+			if (physicsDt>0.f) dt=physicsDt;
+			else dt=0.f;
+			if(dt<=0.f) return true; // premier echantillon, recalage ou monde indisponible
+		}
+		else m.psi.initialized=false;
 
 		// force. Chute : pleine puis decroissante. Mort, en trois temps : debout (stand / stumble) a pleine force,
 		// chute ou les muscles lachent, puis au sol (writhe) avec une force faible qui s'eteint.
@@ -1652,6 +1949,14 @@ namespace
 					Log("Agonie de %08X : tombe apres %.1f s et %d pas (%s)", m.refID, age, m.steps, why);
 			}
 		}
+		else if (upright && !humanoid && g_cfg.creatureSupport && g_cfg.terrainAware)
+		{
+			if (!CreatureContactSupport(b,n,chest,vital,dt,touched))
+			{
+				if(m.dying) m.duration-=m.death.upTime-age;
+				m.death.upTime=age; upright=false;
+			}
+		}
 		else if (upright)
 		{
 			float support = g_cfg.balanceSupport * vital;
@@ -1724,7 +2029,7 @@ namespace
 		//    une petite part de la pose reste (fFallPose). Sinon : simple raideur (la rotation relative est freinee).
 		//    L'effort est partage entre les deux os selon leur inertie : rien ne tourne « tout seul ».
 		bool posing = m.hasPose && m.poseCount == n && m.poseSignature == BodySignature(b,n) && !writhing && !flying && elem == kElem_None && g_cfg.pose;
-		float poseScale = upright ? 0.25f + 0.75f * vital : (m.dying ? g_cfg.fallPose * strength : 0.f);
+		float poseScale = upright ? 0.25f + 0.75f * vital : (m.dying ? g_cfg.fallPose * strength : m.livePose ? 0.35f*strength : 0.f);
 		// il regarde celui qui lui tire dessus (pas apres une balle dans la tete)
 		int headIdx = -1;
 		V3 lookDir = {0, 0, 0};
@@ -1785,6 +2090,14 @@ namespace
 			touched[k] = touched[p] = true;
 		}
 
+		if (!m.dying && m.recovery && g_cfg.recoveryAssist && g_cfg.terrainAware && humanoid &&
+			!upright && !flying && elem==kElem_None && (knocked==1 || knocked==2) && age>0.35f &&
+			RecoverHumanoid(m,b,n,chest,pelvis,dt,now,touched))
+		{
+			for(int k=0;k<n;++k) if(touched[k]) Wake(b[k].rb);
+			return true;
+		}
+
 		// 2. les mains se tendent pour amortir la chute
 		const char* sides[2][2] = {{"Bip01 L Hand", "Bip01 L UpperArm"}, {"Bip01 R Hand", "Bip01 R UpperArm"}};
 		V3 chestPos = BodyCenter(b[chest].rb);
@@ -1843,15 +2156,18 @@ namespace
 					m.braceCheck[s] = now + 100;
 					V3 direction = Norm(target - sh);
 					V3 hit;
-					m.braceValid[s] = RaycastEnvironment(b,n,b[hand].rb,sh,sh+direction*m.reach,hit)
+					m.braceObject[s]=nullptr;
+					m.braceValid[s] = RaycastEnvironment(b,n,b[hand].rb,sh,sh+direction*m.reach,hit,&m.braceObject[s])
 						&& BraceTarget(sh,hit,m.reach,m.braceTarget[s]);
 				}
+				if (g_cfg.gripEnvironment && UpdateGrip(m,b,n,hand,s,sh,dt,now)) continue;
 				if (m.braceValid[s] && Len(m.braceTarget[s]-sh) <= m.reach)
 				{
 					target = m.braceTarget[s];
 					pull *= 1.15f;
 				}
 			}
+			if(m.grip[s].other && (!g_cfg.gripEnvironment || !g_cfg.braceEnvironment || !g_cfg.terrainAware || writhing || elem!=kElem_None || (upright && m.imbalance<=0.3f))) ReleaseGrip(m.grip[s],now);
 			PullHand(b, hand, chest, target, pull * m.armPower[s], dt);
 			touched[hand] = touched[chest] = true;
 		}
@@ -1947,6 +2263,9 @@ namespace
 			DWORD waited = now - p.start;
 			if (forms::LookupByID(p.refID) != p.ref) { p.refID = 0; continue; } // decharge entre-temps
 			bool death = !strcmp(p.what, "Mort");
+			bool feedback = !strcmp(p.what,"Feedback");
+			if (!death && !g_cfg.livingReactions) { p.refID=0; continue; }
+			if (feedback && (!g_cfg.nativeFeedback || waited>250 || KnockedState(p.ref)!=0)) { p.refID=0; continue; }
 			bool dead = IsDead(p.ref);
 			if (!death && dead) { p.refID = 0; continue; }
 			if (death && !dead)
@@ -1962,7 +2281,7 @@ namespace
 			{
 				int carried = AddVelocityToAll(b, n, p.carry);
 				int pushed = PushBodyAndNeighbours(b, n, i, p.J, BodyCenter(b[i].rb) + ToWorld(b[i].rb,p.offset));
-				StartMuscles(p.ref, death, p.carry + Norm(p.J), &p.death);
+				if(!feedback) StartMuscles(p.ref, death, p.carry + Norm(p.J), &p.death);
 				if (g_cfg.verbose)
 					Log("%s de %08X : poussee %.1f sur %s appliquee apres %lu ms, %d corps pousses, elan %.2f sur %d corps",
 						p.what, p.refID, Len(p.J), p.bone, waited, pushed, Len(p.carry), carried);
@@ -2274,6 +2593,7 @@ namespace
 				ds.writhe = g_cfg.writhe && !explosion && total < g_cfg.writheMaxDamage && Chance(g_cfg.writheChance);
 			}
 		}
+		bool requestedFeedback=false;
 		if (fatal)
 		{
 			reaction = ds.limp ? "meurt, s'effondre net" : ds.balance ? "agonie debout" : elem == kElem_Fire ? "meurt en feu"
@@ -2285,11 +2605,17 @@ namespace
 			if (scale > g_cfg.knockForceMax) scale = g_cfg.knockForceMax;
 			void* srcRef = explosion && proj ? proj : attacker;
 			V3 srcGame = srcRef ? Load3(srcRef, refr::kPos) : (p - dir) * 7.f;
+			if (g_cfg.recoveryAssist && !creature && !explosion && !elem) StartMuscles(target,false,dir,&ds,true);
 			KnockDown(target, srcGame, g_cfg.knockForce * scale * size * (explosion ? g_cfg.explosionKnockMult : 1.f));
 			// le ragdoll commence une image plus tard : poussee au point touche et elan, des qu'il est dynamique
 			QueuePush(target, "Chute", b[i].name, dir * (push * g_cfg.knockLocalShare), ToLocal(b[i].rb,p - BodyCenter(b[i].rb)), carry, &ds);
 			st.charge = 0.f;
 			reaction = explosion ? "tombe, projete" : "tombe";
+		}
+		else if (standing && !creature && g_cfg.nativeFeedback && g_cfg.livingBalance && !explosion && !elem
+			&& charge>=0.5f*staggerAt && RequestLiveFeedback(target,dir,ds))
+		{
+			requestedFeedback=true; reaction="feedback physique natif";
 		}
 		else if (standing && canStagger && (charge >= staggerAt || elemStagger) && g_staggerGroup != 0xFFFFFFFF
 			&& ReactionNow() - st.lastStagger > (DWORD)(g_cfg.staggerCooldown * 1000.f))
@@ -2315,6 +2641,8 @@ namespace
 		{
 			StartMuscles(target, false, dir, &ds);
 		}
+		if(requestedFeedback && !pushed)
+			QueuePush(target,"Feedback",b[i].name,dir*push,ToLocal(b[i].rb,p-BodyCenter(b[i].rb)),V3{0,0,0},&ds);
 		if (!corpse && g_cfg.deferFatal && !pushed)
 		{
 			// gardee jusqu'au ragdoll de mort ; sans effet si le PNJ est encore vivant a ce moment-la

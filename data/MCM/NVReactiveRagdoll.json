@@ -25,6 +25,30 @@
                     "type": 5
                 },
                 "2": {
+                    "title": "Feedback physique natif (experimental)",
+                    "enable": 1,
+                    "mouse": "Exige les reactions et equilibre des vivants. Active le feedback du profil moteur, sans forcer ses os.",
+                    "vars": [
+                        {
+                            "configINI": "General:bNativeFeedback",
+                            "default": 0
+                        }
+                    ],
+                    "type": 5
+                },
+                "3": {
+                    "title": "Preparation du relever (experimental)",
+                    "enable": 1,
+                    "mouse": "Exige reactions des vivants et terrain. Aide les appuis avant le relever gere par le jeu.",
+                    "vars": [
+                        {
+                            "configINI": "General:bRecoveryAssist",
+                            "default": 0
+                        }
+                    ],
+                    "type": 5
+                },
+                "4": {
                     "title": "Equilibre des vivants (experimental)",
                     "enable": 1,
                     "mouse": "Exige Reactions des vivants. Agit seulement sur les corps deja dynamiques, sans forcer le ragdoll.",
@@ -36,7 +60,7 @@
                     ],
                     "type": 5
                 },
-                "3": {
+                "5": {
                     "title": "Reactions des vivants",
                     "enable": 1,
                     "mouse": "Desactive : les PNJ vivants restent ceux du jeu de base, tout se joue a la mort. Active : ils tressaillent, titubent, tombent.",
@@ -48,7 +72,7 @@
                     ],
                     "type": 5
                 },
-                "4": {
+                "6": {
                     "title": "Feu, electricite, explosions",
                     "enable": 1,
                     "mouse": "Morts propres au feu, au courant et aux explosions.",
@@ -60,7 +84,7 @@
                     ],
                     "type": 5
                 },
-                "5": {
+                "7": {
                     "title": "Le joueur reagit aussi",
                     "enable": 1,
                     "mouse": "Seulement avec les reactions des vivants.",
@@ -72,7 +96,7 @@
                     ],
                     "type": 5
                 },
-                "6": {
+                "8": {
                     "title": "Journal detaille",
                     "enable": 1,
                     "mouse": "Une ligne par coup dans NVReactiveRagdoll.log (utile pour regler).",
@@ -84,7 +108,7 @@
                     ],
                     "type": 5
                 },
-                "7": {
+                "9": {
                     "title": "Laisser la place a Explosion Reactions",
                     "enable": 1,
                     "mouse": "Si Explosion Reactions est installe, il gere les vivants touches par une explosion.",
@@ -506,6 +530,30 @@
             "enable": 1,
             "options": {
                 "1": {
+                    "title": "Accroche des mains (experimental)",
+                    "enable": 1,
+                    "mouse": "Exige terrain et appui des mains. Ressort sur contact reel, limite en force et duree.",
+                    "vars": [
+                        {
+                            "configINI": "Stand:bGripEnvironment",
+                            "default": 0
+                        }
+                    ],
+                    "type": 5
+                },
+                "2": {
+                    "title": "Temps de simulation Havok (experimental)",
+                    "enable": 1,
+                    "mouse": "N'applique le controleur que si le temps PSI a avance. Pas de hook des sous-pas.",
+                    "vars": [
+                        {
+                            "configINI": "Stand:bHavokClock",
+                            "default": 0
+                        }
+                    ],
+                    "type": 5
+                },
+                "3": {
                     "title": "Appui des mains (experimental)",
                     "enable": 1,
                     "mouse": "Exige Contacts et terrain. Oriente la main vers une surface accessible pendant une chute, sans contrainte de saisie.",
@@ -517,7 +565,7 @@
                     ],
                     "type": 5
                 },
-                "2": {
+                "4": {
                     "title": "Contacts et terrain (experimental)",
                     "enable": 1,
                     "mouse": "Exige un contact physique du pied et cherche le sol avant chaque pas. A tester en jeu ; desactiver en cas de probleme.",
@@ -529,7 +577,7 @@
                     ],
                     "type": 5
                 },
-                "3": {
+                "5": {
                     "title": "Adherence des pieds",
                     "enable": 1,
                     "mouse": "Plus bas = il fait des pas plus vite ; plus haut = il encaisse sur place.",
@@ -547,7 +595,7 @@
                         "valueMax": 1.5
                     }
                 },
-                "4": {
+                "6": {
                     "title": "Retenue",
                     "enable": 1,
                     "mouse": "Force qui le ramene au-dessus de ses pieds.",
@@ -565,7 +613,7 @@
                         "valueMax": 10
                     }
                 },
-                "5": {
+                "7": {
                     "title": "Retenue : amortissement",
                     "enable": 1,
                     "mouse": "Plus haut = il s'arrete plus net.",
@@ -583,7 +631,7 @@
                         "valueMax": 10
                     }
                 },
-                "6": {
+                "8": {
                     "title": "Jambes : raideur",
                     "enable": 1,
                     "mouse": "Ressort des jambes qui portent le corps.",
@@ -601,7 +649,7 @@
                         "valueMax": 60
                     }
                 },
-                "7": {
+                "9": {
                     "title": "Jambes : amortissement",
                     "enable": 1,
                     "mouse": "8 = sans rebond pour une raideur de 16.",
@@ -619,7 +667,7 @@
                         "valueMax": 30
                     }
                 },
-                "8": {
+                "10": {
                     "title": "Jambes : force maximale",
                     "enable": 1,
                     "mouse": "En poids du corps. Sous 1, il ne tient pas debout.",
@@ -637,7 +685,7 @@
                         "valueMax": 6
                     }
                 },
-                "9": {
+                "11": {
                     "title": "Genoux qui plient",
                     "enable": 1,
                     "mouse": "Part de sa hauteur perdue quand ses forces s'en vont.",
@@ -655,7 +703,7 @@
                         "valueMax": 0.8
                     }
                 },
-                "10": {
+                "12": {
                     "title": "Tronc tenu droit",
                     "enable": 1,
                     "mouse": "Rappel du tronc vers la verticale.",
@@ -673,7 +721,7 @@
                         "valueMax": 10
                     }
                 },
-                "11": {
+                "13": {
                     "title": "Duree d'un pas",
                     "enable": 1,
                     "mouse": "1 = un temps de chute naturel du corps (~0,3 s).",
@@ -691,7 +739,7 @@
                         "valueMax": 3
                     }
                 },
-                "12": {
+                "14": {
                     "title": "Anticipation des pas",
                     "enable": 1,
                     "mouse": "1 = le pied va la ou il faut pour s'arreter.",
@@ -709,7 +757,7 @@
                         "valueMax": 3
                     }
                 },
-                "13": {
+                "15": {
                     "title": "Hauteur du pas",
                     "enable": 1,
                     "mouse": "En hauteurs de bassin.",
@@ -727,7 +775,7 @@
                         "valueMax": 0.5
                     }
                 },
-                "14": {
+                "16": {
                     "title": "Zone sans pas",
                     "enable": 1,
                     "mouse": "Rayon autour de ses pieds ou il n'a pas besoin de faire un pas.",
@@ -745,7 +793,7 @@
                         "valueMax": 0.5
                     }
                 },
-                "15": {
+                "17": {
                     "title": "Inclinaison maximale",
                     "enable": 1,
                     "mouse": "Degres : au-dela, il a perdu l'equilibre et tombe.",
@@ -763,7 +811,7 @@
                         "valueMax": 90
                     }
                 },
-                "16": {
+                "18": {
                     "title": "Hauteur minimale",
                     "enable": 1,
                     "mouse": "Bassin plus bas que cette part de sa hauteur : ses jambes ont lache.",
@@ -1492,6 +1540,18 @@
             "enable": 1,
             "options": {
                 "1": {
+                    "title": "Creatures : appuis de contact (experimental)",
+                    "enable": 1,
+                    "mouse": "Exige terrain. Les membres en contact portent le corps par action et reaction.",
+                    "vars": [
+                        {
+                            "configINI": "Creatures:bContactSupport",
+                            "default": 0
+                        }
+                    ],
+                    "type": 5
+                },
+                "2": {
                     "title": "Creatures actives",
                     "enable": 1,
                     "mouse": "Les creatures meurent aussi facon Euphoria.",
@@ -1503,7 +1563,7 @@
                     ],
                     "type": 5
                 },
-                "2": {
+                "3": {
                     "title": "Creatures : muscles",
                     "enable": 1,
                     "mouse": "Raideur et gestes a la mort.",
@@ -1515,7 +1575,7 @@
                     ],
                     "type": 5
                 },
-                "3": {
+                "4": {
                     "title": "Creatures : tituber (vivant)",
                     "enable": 1,
                     "mouse": "Reactions des vivants seulement.",
@@ -1527,7 +1587,7 @@
                     ],
                     "type": 5
                 },
-                "4": {
+                "5": {
                     "title": "Creatures : tomber (vivant)",
                     "enable": 1,
                     "mouse": "Reactions des vivants seulement.",
@@ -1539,7 +1599,7 @@
                     ],
                     "type": 5
                 },
-                "5": {
+                "6": {
                     "title": "Seuils selon la masse",
                     "enable": 1,
                     "mouse": "Les grosses creatures tiennent mieux debout (vivants).",
@@ -1551,7 +1611,7 @@
                     ],
                     "type": 5
                 },
-                "6": {
+                "7": {
                     "title": "Creatures : seuils",
                     "enable": 1,
                     "mouse": "Multiplicateur des seuils des creatures (vivants).",

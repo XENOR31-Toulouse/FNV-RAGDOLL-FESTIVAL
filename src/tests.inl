@@ -335,6 +335,33 @@ int main()
 		Check(first!=BodySignature(d.b,6),"pose : changement du squelette detecte",1.f);
 	}
 
+	// 19. horloge PSI : aucun double traitement, nouveau monde et recul recalibrent.
+	{
+		PsiSample p={}; int w=0,w2=0;
+		Check(p.Advance(&w,1.f)<0.f,"PSI : premier echantillon",-1.f);
+		Check(p.Advance(&w,1.f)==0.f,"PSI : aucun sous-pas avance",0.f);
+		Check(fabsf(p.Advance(&w,1.02f)-0.02f)<1e-5f,"PSI : avance de simulation",0.02f);
+		Check(p.Advance(&w,0.1f)<0.f,"PSI : recul/recalage",-1.f);
+		Check(p.Advance(&w2,1.f)<0.f,"PSI : changement de monde",-1.f);
+		Check(p.Advance(&w2,1.1f)<=0.05f,"PSI : delta plafonne",0.05f);
+	}
+	// 20. accroche souple : force limitee, casse en cas d'etirement ou de surcharge.
+	{
+		V3 J={};
+		bool ok=GripImpulse({0.01f,0,0},{0,0,0},1.f,2.f,9.8f,dt,J);
+		Check(ok && J.x>0 && Len(J)<=2.f*9.8f*3.f*dt+1e-5f,"accroche : attraction bornee",Len(J));
+		Check(!GripImpulse({0.3f,0,0},{0,0,0},1.f,2.f,9.8f,dt,J),"accroche : casse par extension",0.f);
+		Check(!GripImpulse({0,0,0},{100.f,0,0},1.f,2.f,9.8f,dt,J),"accroche : casse par surcharge",0.f);
+	}
+	// 21. relever : attendre l'arret, preparer les appuis, rendre la main une fois redresse.
+	{
+		Check(ChooseRecovery(1.f,0.f,8.f,10.f,T0,false,false)==RecoveryStage::Wait,"relever : attend la fin de chute",0.f);
+		Check(ChooseRecovery(2.f,0.f,0.f,10.f,T0,false,true)==RecoveryStage::Tuck,"relever : sur le dos",1.f);
+		Check(ChooseRecovery(2.f,0.f,0.f,10.f,T0,false,false)==RecoveryStage::Brace,"relever : cherche appui",2.f);
+		Check(ChooseRecovery(5.f,0.5f,0.f,10.f,T0,true,false)==RecoveryStage::Raise,"relever : aide avec appui",3.f);
+		Check(ChooseRecovery(8.f,0.8f,0.f,10.f,T0,true,false)==RecoveryStage::Handoff,"relever : rend la main",4.f);
+	}
+
 	// Pour information (pas un test) : ce qu'il fait selon la force de la poussee, sur 5 secondes
 	printf("\nPoussee (x h0/T0)  ->  resultat sur 5 s\n");
 	for (float push : {0.1f, 0.2f, 0.4f, 0.6f, 0.9f, 1.3f, 1.8f})
