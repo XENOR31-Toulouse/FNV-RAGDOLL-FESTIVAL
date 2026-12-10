@@ -8,7 +8,8 @@ Plugin xNVSE pour Fallout New Vegas : les PNJ **vivants** réagissent physiqueme
 
 - Réactions vivantes (opt-in) : une tâche de chute attend l'état de renversement natif et abandonne immédiatement son contrôle au retour à l'animation. Un changement de squelette met fin à une tâche vivante.
 - Mise en force et relâchement progressifs des muscles et du feedback partiel ; les parents animés restent sous l'autorité du moteur. Les demandes différées de feedback identifient la génération de tâche, et ne peuvent pas activer un ancien événement sur une nouvelle tâche.
-- Les chutes non mortelles entièrement dynamiques bénéficient également de la projection conservatrice ; le feedback natif partiel en reste exclu.
+- Les chutes non mortelles entièrement dynamiques bénéficient également de la projection conservatrice et des réflexes directionnels ; le feedback natif partiel en reste exclu.
+- Préparation du relevage (TerrainAware + RecoveryAssist) : vitesse relative aux appuis, appuis confirmés pendant 100 ms avant le redressement, portée anatomique des membres, abandon en cas de perte de contact. La préparation est exclusive des autres contrôleurs musculaires et ne force aucune animation.
 
 Les fonctions vivantes restent désactivées par défaut. Aucun nouvel offset mémoire ni hook. Le plugin ne force pas l'état de relevage du moteur, et ne prétend pas posséder son feedback natif.
 

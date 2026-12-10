@@ -1032,6 +1032,21 @@ int main()
 		Check(!MatchesFeedbackTask(p,m,351),"feedback : demande trop ancienne",0.f);
 	}
 
+	// 69. relever : pas de redressement rapide ou sans appui, appui soutenu avant effort.
+	{
+		Check(ChooseRecovery(9.f,0.95f,8.f,10.f,T0,true,false)==RecoveryStage::Wait,
+			"relever : vitesse excessive meme vertical",0.f);
+		Check(ChooseRecovery(9.f,0.95f,0.f,10.f,T0,false,false)==RecoveryStage::Wait,
+			"relever : pas de relais en plein vol",0.f);
+		float stable=0.f;
+		Check(GateRecovery(RecoveryStage::Raise,true,0.04f,stable)==RecoveryStage::Wait,"relever : appui trop recent",stable);
+		Check(GateRecovery(RecoveryStage::Raise,true,0.04f,stable)==RecoveryStage::Wait,"relever : confirmation encore incomplete",stable);
+		Check(GateRecovery(RecoveryStage::Raise,true,0.04f,stable)==RecoveryStage::Raise,"relever : appui durable",stable);
+		Check(GateRecovery(RecoveryStage::Wait,false,0.04f,stable)==RecoveryStage::Wait&&stable==0.f,
+			"relever : perte appui remet le compteur a zero",stable);
+		Check(GateRecovery(RecoveryStage::Tuck,false,0.04f,stable)==RecoveryStage::Tuck,"relever : preparation sans soulever le tronc",0.f);
+	}
+
 	// Pour information (pas un test) : ce qu'il fait selon la force de la poussee, sur 5 secondes
 	printf("\nPoussee (x h0/T0)  ->  resultat sur 5 s\n");
 	for (float push : {0.1f, 0.2f, 0.4f, 0.6f, 0.9f, 1.3f, 1.8f})

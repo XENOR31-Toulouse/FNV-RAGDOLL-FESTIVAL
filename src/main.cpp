@@ -1136,6 +1136,7 @@ namespace
 		StepAnchor stepAnchor;
 		bool observedKnockdown,needsKnockdown;
 		UInt32 taskSerial;
+		float recoveryStable;
 	};
 	constexpr int kMaxMuscles = 24;
 	SInt32 KnockedState(void* actorRef); // plus bas
@@ -2562,10 +2563,19 @@ namespace
 	{
 		if (!(h0>0.f && t0>0.f) || !std::isfinite(height) || !std::isfinite(tilt) || !std::isfinite(speed))
 			return RecoveryStage::Wait;
-		if (height>0.72f*h0 && tilt>0.65f) return RecoveryStage::Handoff;
-		if (speed>0.65f*h0/t0) return RecoveryStage::Wait;
+		if(speed>0.65f*h0/t0) return RecoveryStage::Wait;
+		if(height>0.72f*h0&&tilt>0.65f) return supported?RecoveryStage::Handoff:RecoveryStage::Wait;
 		if (faceUp && height<0.45f*h0) return RecoveryStage::Tuck;
 		return supported ? RecoveryStage::Raise : RecoveryStage::Brace;
+	}
+	// Attendre une courte periode d'appui stable avant de charger le membre.
+	RecoveryStage GateRecovery(RecoveryStage desired,bool supported,float dt,float& stable)
+	{
+		if(!supported||desired==RecoveryStage::Wait||!std::isfinite(dt)||dt<=0.f||dt>0.05f)
+		{stable=0.f;return desired==RecoveryStage::Raise||desired==RecoveryStage::Handoff?RecoveryStage::Wait:desired;}
+		stable=fminf(0.20f,stable+dt);
+		if(stable<0.10f&&(desired==RecoveryStage::Raise||desired==RecoveryStage::Handoff)) return RecoveryStage::Wait;
+		return desired;
 	}
 	V3 RecoveryGoal(V3 current,V3 support,float ground,float h,float heightFraction)
 	{
@@ -2580,8 +2590,8 @@ namespace
 		if (!Dyn(b,chest) || !Dyn(b,pelvis) || m.h0<=0.f) return false;
 		float g=Len(GravityOf(b[chest].rb)),h=m.h0,t0=sqrtf(h/g);
 		V3 p=BodyCenter(b[pelvis].rb),c=BodyCenter(b[chest].rb);
-		float ground;
-		if (!ProbeSurface(b,n,b[pelvis].rb,p,h,ground)) return false;
+		if(!Finite(p)||!Finite(c)||!std::isfinite(t0)||!(t0>0.f)) {m.recoveryStable=0.f;return false;}
+		float ground=0.f;V3 supportV={};int contacts=0;
 		const char* feet[2]={"Bip01 L Foot","Bip01 R Foot"};
 		const char* hands[2]={"Bip01 L Hand","Bip01 R Hand"};
 		const char* shoulders[2]={"Bip01 L UpperArm","Bip01 R UpperArm"};
@@ -2590,14 +2600,26 @@ namespace
 		for(int s=0;s<2;++s)
 		{
 			fs[s]=FindBody(b,n,feet[s]); hs[s]=FindBody(b,n,hands[s]); sh[s]=FindBody(b,n,shoulders[s]);
-			footOn[s]=Dyn(b,fs[s])&&FootHasFloor(b,n,b[fs[s]].rb,h);
-			handOn[s]=Dyn(b,hs[s])&&FootHasFloor(b,n,b[hs[s]].rb,h);
-			if(footOn[s]&&(support<0||m.legPower[s]>m.legPower[1-s])) support=fs[s];
-			if(handOn[s]&&(handSupport<0||m.armPower[s]>m.armPower[1-s])) handSupport=hs[s];
+			FloorSample footFloor={},handFloor={};
+			footOn[s]=Dyn(b,fs[s])&&ReadFloorSupport(b,n,b[fs[s]].rb,h,footFloor);
+			handOn[s]=Dyn(b,hs[s])&&ReadFloorSupport(b,n,b[hs[s]].rb,h,handFloor);
+			if(footOn[s]&&m.legPower[s]>0.20f)
+			{
+				if(support<0||m.legPower[s]>m.legPower[1-s]) support=fs[s];
+				ground+=footFloor.point.z;supportV=supportV+footFloor.velocity;++contacts;
+			}
+			if(handOn[s]&&m.armPower[s]>0.20f)
+			{
+				if(handSupport<0||m.armPower[s]>m.armPower[1-s]) handSupport=hs[s];
+				ground+=handFloor.point.z;supportV=supportV+handFloor.velocity;++contacts;
+			}
 		}
+		if(contacts) {ground/=contacts;supportV=supportV*(1.f/contacts);}
+		else if(!ProbeSurface(b,n,b[pelvis].rb,p,h,ground)) {m.recoveryStable=0.f;return false;}
 		V3 spine=Norm(c-p),forward=Norm(ToWorld(b[chest].rb,m.chestForwardLocal));
-		RecoveryStage stage=ChooseRecovery(p.z-ground,spine.z,Len(Load3(b[chest].rb,hk::kLinVelocity)),h,t0,support>=0||handSupport>=0,forward.z>0.45f);
-		if(stage==RecoveryStage::Handoff) { m.duration=0.f; return false; }
+		RecoveryStage desired=ChooseRecovery(p.z-ground,spine.z,Len(Load3(b[chest].rb,hk::kLinVelocity)-supportV),h,t0,contacts>0,forward.z>0.45f);
+		RecoveryStage stage=GateRecovery(desired,contacts>0,dt,m.recoveryStable);
+		if(stage==RecoveryStage::Handoff) {m.duration=0.f;return false;}
 		if(stage==RecoveryStage::Wait) return false;
 		if(m.recoveryStage!=int(stage))
 		{
@@ -2611,7 +2633,7 @@ namespace
 		if (Len(horizontal)<0.1f) horizontal={0,1,0};
 		horizontal=Norm(horizontal);
 		V3 side=Cross(horizontal,V3{0,0,1});
-		float fade=1.f-Clamp(float(now-m.recoveryStart)/1100.f,0.f,1.f);
+		float fade=(1.f-Clamp(float(now-m.recoveryStart)/1100.f,0.f,1.f))*LivingEnvelope((now-m.start)/1000.f,m.duration);
 		for(int s=0;s<2;++s)
 		{
 			float sign=s?1.f:-1.f;
@@ -2621,6 +2643,7 @@ namespace
 				if(ProbeSurface(b,n,b[fs[s]].rb,goal,h,z))
 				{
 					goal.z=z+0.07f*h;
+					if(m.legRest[s]>0.f&&Len(goal-p)>0.97f*m.legRest[s]) continue;
 					PullBody(b,fs[s],pelvis,goal,35.f,10.f,0.8f*h/t0,fade*0.6f*m.legPower[s],dt);
 					touched[fs[s]]=touched[pelvis]=true;
 				}
@@ -2634,7 +2657,7 @@ namespace
 				if(ProbeSurface(b,n,b[hs[s]].rb,goal,h,z))
 				{
 					goal.z=z+0.06f*h;
-					if(Len(goal-shoulder)<0.72f*h)
+					if(Len(goal-shoulder)<(m.armReach[s]>0.f?0.95f*m.armReach[s]:0.72f*h))
 					{
 						PullBody(b,hs[s],chest,goal,40.f,10.f,h/t0,fade*0.6f*m.armPower[s],dt);
 						touched[hs[s]]=touched[chest]=true;
@@ -3238,7 +3261,7 @@ namespace
 		float t = age / fmaxf(0.001f,m.duration);
 		float standT = (m.dying || m.liveBalance) ? m.death.upTime : 0.f;
 		bool legs = (m.dying || m.liveBalance) && m.h0 > 0.f && humanoid; // humain mort debout : modele de jambes, chute mesuree
-		bool adaptiveReflex=m.dying&&g_cfg.adaptiveDeaths&&humanoid&&!m.death.element&&!m.death.explosion;
+		bool adaptiveReflex=(m.dying||(!m.nativeTask&&knocked>0))&&g_cfg.adaptiveDeaths&&humanoid&&!m.death.element&&!m.death.explosion;
 		V3 observed={}; float observedMass=0.f;
 		if(adaptiveReflex)
 		{
@@ -3419,6 +3442,7 @@ namespace
 			float hold=standT*(m.dying&&g_cfg.adaptiveDeaths?m.death.motion.hold:0.7f);
 			vital=m.liveBalance?(g_cfg.adaptiveDeaths?strength:1.f):(age<hold?1.f:1.f-(age-hold)/(standT-hold));
 		}
+		if(upright&&!m.dying&&!legs) {upright=false;m.death.upTime=0.f;}
 		if (upright && legs)
 		{
 			const char* why = "";
@@ -3480,7 +3504,7 @@ namespace
 			}
 		}
 
-		bool adaptiveCoordination=m.dying&&g_cfg.adaptiveDeaths&&humanoid&&elem==kElem_None&&!m.death.explosion;
+		bool adaptiveCoordination=(m.dying||(!m.nativeTask&&knocked>0))&&g_cfg.adaptiveDeaths&&humanoid&&elem==kElem_None&&!m.death.explosion;
 		if(adaptiveCoordination)
 		{
 			m.protectionBlend=BlendBehavior(m.protectionBlend,!upright&&!writhing?1.f:0.f,dt,10.f);
@@ -3538,6 +3562,22 @@ namespace
 			}
 		}
 
+		// La preparation du relever est exclusive : ni maintien d'une ancienne pose
+		// ni reflexe de chute ne doit concurrencer le membre qui prend appui.
+		if(!m.dying&&m.recovery&&g_cfg.recoveryAssist&&g_cfg.terrainAware&&humanoid&&
+			!upright&&!flying&&elem==kElem_None&&(knocked==1||knocked==2)&&age>0.35f)
+		{
+			bool assisted=RecoverHumanoid(m,b,n,chest,pelvis,dt,now,touched);
+			if(m.duration<=0.f) return false;
+			if(assisted&&internal.valid)
+			{
+				float g=Len(GravityOf(b[chest].rb));
+				internal.Project(b,nullptr,10.f*g*dt,6.f*dt*60.f,touched);
+			}
+			if(assisted) for(int k=0;k<n;++k) if(touched[k]) Wake(b[k].rb);
+			return true; // attendre aussi sans appliquer les muscles generiques
+		}
+
 		// 1. muscles des articulations.
 		//    Agonie (pose photographiee) : chaque articulation est un muscle qui ramene l'os vers sa rotation de la
 		//    pose debout par rapport a son parent (ressort amorti : force fPoseStrength, amortissement fPoseDamping).
@@ -3546,7 +3586,7 @@ namespace
 		//    une petite part de la pose reste (fFallPose). Sinon : simple raideur (la rotation relative est freinee).
 		//    L'effort est partage entre les deux os selon leur inertie : rien ne tourne « tout seul ».
 		bool posing = m.hasPose && m.poseCount == n && m.poseSignature == skeletonSignature && !writhing && !flying && elem == kElem_None && g_cfg.pose;
-		float poseScale = upright ? 0.25f + 0.75f * vital : (m.dying ? g_cfg.fallPose * strength : m.livePose ? 0.35f*strength : 0.f);
+		float poseScale=upright?(m.dying?0.25f+0.75f*vital:vital):(m.dying?g_cfg.fallPose*strength:m.livePose?0.35f*strength:0.f);
 		// il regarde celui qui lui tire dessus (pas apres une balle dans la tete)
 		int headIdx = -1;
 		V3 lookDir = {0, 0, 0};
@@ -3631,15 +3671,6 @@ namespace
 			}
 			touched[k] = touched[p] = true;
 		}
-
-		if (!m.dying && m.recovery && g_cfg.recoveryAssist && g_cfg.terrainAware && humanoid &&
-			!upright && !flying && elem==kElem_None && (knocked==1 || knocked==2) && age>0.35f &&
-			RecoverHumanoid(m,b,n,chest,pelvis,dt,now,touched))
-		{
-			for(int k=0;k<n;++k) if(touched[k]) Wake(b[k].rb);
-			return true;
-		}
-		if(m.duration<=0.f) return false;
 
 		// 2. les mains se tendent pour amortir la chute
 		const char* sides[2][2] = {{"Bip01 L Hand", "Bip01 L UpperArm"}, {"Bip01 R Hand", "Bip01 R UpperArm"}};
