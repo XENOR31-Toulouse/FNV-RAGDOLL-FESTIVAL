@@ -19,8 +19,8 @@
 
 namespace
 {
-	constexpr UInt32 kPluginVersion = 33;            // pour xNVSE : entier qui augmente a chaque version publiee
-	constexpr const char* kVersionName = "0.33.0-alpha"; // pour les joueurs : version du paquet
+	constexpr UInt32 kPluginVersion = 34;            // pour xNVSE : entier qui augmente a chaque version publiee
+	constexpr const char* kVersionName = "0.34.0-alpha"; // pour les joueurs : version du paquet
 	constexpr const char* kPluginName = "NVReactiveRagdoll";
 
 	PluginHandle g_handle = 0xFFFFFFFF;
@@ -1165,6 +1165,9 @@ namespace
 		float balanceArmDemand;
 		V3 balanceArmOffset[2]; // dans le repere du tronc
 		bool balanceArmInitialized[2];
+		float kneeYield[2]; // relachement local, pas une mesure d'angle articulaire
+		float stanceVital;
+		bool stanceObserved,stanceInterrupted;
 	};
 	constexpr int kMaxMuscles = 24;
 	SInt32 KnockedState(void* actorRef); // plus bas
@@ -2275,6 +2278,44 @@ namespace
 	float ArmCapacity(const MuscleTask& m,int s)
 	{ return Unit(m.armPower[s])*FatigueAvailability(m.armFatigue[s]); }
 
+	// Enveloppe continue : pas de changement instantane de pente au debut
+	// du relachement ni a la duree limite. Un nouvel impact peut raccourcir
+	// cette duree mais ne restaure jamais une vitalite deja perdue.
+	float StandVitality(float age,float duration,float hold)
+	{
+		if(!std::isfinite(age)||!std::isfinite(duration)||!std::isfinite(hold)||age<0.f||duration<=0.f||age>=duration)
+			return 0.f;
+		float start=duration*Clamp(hold,0.f,0.95f);
+		float u=Unit((age-start)/(duration-start));
+		return 1.f-u*u*(3.f-2.f*u);
+	}
+	float KneeYieldDemand(float vital,float capacity,float load,float height,float descent,bool grounded)
+	{
+		if(!std::isfinite(vital)||!std::isfinite(capacity)||!std::isfinite(load)||
+			!std::isfinite(height)||!std::isfinite(descent)) return 0.f;
+		float weak=1.f-Unit(vital)*Unit(capacity);
+		// Une jambe saine ne flanche pas uniquement parce qu'elle porte la charge.
+		// Sous charge, l'affaissement et la vitesse descendante amplifient la faiblesse.
+		float stress=grounded?0.35f*Unit(load)+0.20f*Unit((0.95f-height)/0.40f)+0.15f*Unit(descent/0.65f):0.f;
+		return Unit(weak*(0.60f+stress));
+	}
+	float SmoothKneeYield(float previous,float target,float dt,float t0)
+	{
+		if(!std::isfinite(previous)||!std::isfinite(target)||!std::isfinite(dt)||!std::isfinite(t0)||dt<=0.f||t0<=0.f)
+			return Unit(previous);
+		float rate=target>previous?8.f:3.f;
+		return Unit(previous+(Unit(target)-previous)*(1.f-expf(-rate*dt/fmaxf(0.01f,t0))));
+	}
+	float StanceHeight(float h,float sag,float vital,const float* load,const float* yield)
+	{
+		float collapse=Unit(1.f-Unit(vital)+Unit(vital)*Unit(load[0]*yield[0]+load[1]*yield[1]));
+		return h*(1.f-Unit(sag)*collapse);
+	}
+	float StandPoseScale(float vital,float fallPose)
+	{
+		float base=Unit(fallPose);
+		return base+(1.f-base)*Unit(vital);
+	}
 	// Choix de la jambe de balancement : garder un appui assez fort, decharger
 	// la jambe qui part et privilegier un pas lateral non croise.
 	int AdaptiveSwingFoot(V3 cp,const V3* foot,const bool* grounded,const float* capacity,const float* load,V3 right,float h)
@@ -2450,6 +2491,7 @@ namespace
 		V3 fp[2] = {BodyCenter(b[foot[0]].rb), BodyCenter(b[foot[1]].rb)};
 		V3 pel = BodyCenter(b[pelvis].rb);
 		bool adaptive=m.dying&&g_cfg.adaptiveDeaths;
+		if(adaptive&&m.stanceObserved) vital=fminf(Unit(vital),m.stanceVital);
 		if(!adaptive&&m.stepFoot>=0&&now>=m.stepEnd) {m.stepFoot=-1;m.lastStepEnd=now;m.stepAnchor={};}
 		float stepElapsed=adaptive&&m.stepFoot>=0?AdaptiveStepElapsed(m.stepStarted,now):0.f;
 		bool checkLanding=adaptive&&m.stepFoot>=0&&stepElapsed>=m.stepDur;
@@ -2559,11 +2601,24 @@ namespace
 			}
 		};
 
+		float vz=Load3(b[pelvis].rb,hk::kLinVelocity).z-surfaceV.z;
+		if(adaptive)
+		{
+			m.stanceVital=m.stanceObserved?fminf(m.stanceVital,Unit(vital)):Unit(vital);
+			m.stanceObserved=true;
+			vital=m.stanceVital;
+			for(int s=0;s<2;++s)
+			{
+				float height=(pel.z-fp[s].z)/h0;
+				float desired=KneeYieldDemand(vital,capacity[s],m.loadShare[s],height,-vz*T0/h0,grounded[s]);
+				m.kneeYield[s]=SmoothKneeYield(m.kneeYield[s],desired,dt,T0);
+			}
+		}
 		if (ng)
 		{
 			// 1. les jambes portent : poids + ressort vers la hauteur voulue (plus basse quand ses forces s'en vont)
-			float hd = h0 * (1.f - g_cfg.sag * (1.f - vital));
-			float vz=Load3(b[pelvis].rb,hk::kLinVelocity).z-surfaceV.z;
+			float hd=adaptive?StanceHeight(h0,g_cfg.sag,vital,m.loadShare,m.kneeYield):
+				h0*(1.f-g_cfg.sag*(1.f-vital));
 			float kp = Clamp(g_cfg.legStiffness / (T0 * T0), 0.f, 0.5f / (dt * dt));
 			float kd = Clamp(g_cfg.legDamping / T0, 0.f, 0.8f / dt);
 			float az = Clamp(g + kp * (hd - h) - kd * vz, 0.f, g_cfg.legMaxForce * g) * power;
@@ -3355,6 +3410,11 @@ namespace
 	// Ne pas garder un frein fort sur une articulation que l'autre controleur
 	// essaie de deplacer. Les valeurs sont des poids, pas des limites Havok.
 	struct JointAuthority {float spring,damping;};
+	JointAuthority StanceLegAuthority(float vital,float capacity,float yield)
+	{
+		float v=Unit(vital),y=Unit(yield);
+		return {v*(1.f-0.65f*y),(0.15f+0.85f*v*sqrtf(Unit(capacity)))*(1.f-0.55f*y)};
+	}
 	JointAuthority PoseAuthority(bool arm,bool leg,float protection,bool stepping,float stepRelax,bool wound,float balance)
 	{
 		float p=Unit(protection),s=Unit(stepRelax),b=Unit(balance);
@@ -3529,6 +3589,7 @@ namespace
 			if(!m.dying) return false; // l'animation ou le squelette a change : rendre la main
 			m.hasPose=false; m.h0=0.f; m.liveBalance=false; m.recovery=false;
 			m.bodyScale=m.reach=0.f; m.armReach[0]=m.armReach[1]=m.legRest[0]=m.legRest[1]=0.f;
+			m.kneeYield[0]=m.kneeYield[1]=0.f;m.stanceObserved=false;m.stanceInterrupted=false;m.stanceVital=0.f;
 			memset(m.armSegments,0,sizeof(m.armSegments)); memset(m.legSegments,0,sizeof(m.legSegments));
 			m.reflex=FallReflex{}; m.guardInitialized[0]=m.guardInitialized[1]=false;
 			m.floorTargetInitialized[0]=m.floorTargetInitialized[1]=false;
@@ -3788,6 +3849,18 @@ namespace
 		{
 			float hold=standT*(m.dying&&g_cfg.adaptiveDeaths?m.death.motion.hold:0.7f);
 			vital=m.liveBalance?(g_cfg.adaptiveDeaths?strength:1.f):(age<hold?1.f:1.f-(age-hold)/(standT-hold));
+			if(m.dying&&legs&&g_cfg.adaptiveDeaths&&!m.death.element&&!m.death.explosion)
+			{
+				vital=StandVitality(age,standT,m.death.motion.hold);
+				if(m.stanceObserved) vital=fminf(vital,m.stanceVital);
+			}
+		}
+		else if(m.stanceObserved&&m.dying&&g_cfg.adaptiveDeaths)
+		{
+			// Fin naturelle de l'agonie : aucune reprise de force dans la chute.
+			// Si la perte d'equilibre a ecourte le maintien, conserver le niveau
+			// atteint et le laisser diminuer, sans reappliquer le controleur debout.
+			m.stanceVital=m.stanceInterrupted?fminf(m.stanceVital,Unit(1.f-(age-standT)/0.25f)):0.f;
 		}
 		if(upright&&!m.dying&&!legs) {upright=false;m.death.upTime=0.f;}
 		if (upright && legs)
@@ -3797,9 +3870,10 @@ namespace
 			{
 				// il a perdu l'equilibre : la chute commence maintenant, pas a heure fixe
 				if (m.dying) m.duration -= m.death.upTime - age;
+				if(m.stanceObserved&&m.dying&&g_cfg.adaptiveDeaths) m.stanceInterrupted=true;
 				m.death.upTime = age;
 				upright = false;
-				m.stepFoot = -1;
+				m.stepFoot = -1;m.stepAnchor={};
 				if (g_cfg.verbose)
 					Log("Agonie de %08X : tombe apres %.1f s et %d pas (%s)", m.refID, age, m.steps, why);
 			}
@@ -3934,6 +4008,8 @@ namespace
 		//    L'effort est partage entre les deux os selon leur inertie : rien ne tourne « tout seul ».
 		bool posing = m.hasPose && m.poseCount == n && m.poseSignature == skeletonSignature && !writhing && !flying && elem == kElem_None && g_cfg.pose;
 		float poseScale=upright?(m.dying?0.25f+0.75f*vital:vital):(m.dying?g_cfg.fallPose*strength:m.livePose?0.35f*strength:0.f);
+		bool stanceControl=adaptiveCoordination&&m.dying&&legs&&m.stanceObserved;
+		if(stanceControl&&upright) poseScale=StandPoseScale(vital,g_cfg.fallPose);
 		// il regarde celui qui lui tire dessus (pas apres une balle dans la tete)
 		int headIdx = -1;
 		V3 lookDir = {0, 0, 0};
@@ -4003,7 +4079,7 @@ namespace
 				int side = SideOf(nm);
 				float mul = leg ? g_cfg.legStrength : arm ? g_cfg.armStrength : headPart ? g_cfg.neckStrength : g_cfg.spineStrength;
 				if (headPart && m.death.headWound && (upright||adaptiveCoordination)) mul *= 0.1f;     // touche a la tete : elle ballotte
-				if (leg && upright) mul *= vital;                              // les jambes lachent en premier
+				if (leg && upright && !stanceControl) mul *= vital;             // mode historique
 				if (leg && side >= 0) mul *= m.legPower[side];                 // jambe touchee
 				if (arm && side >= 0) mul *= m.armPower[side];                 // bras touche : il pend
 				bool stepping=leg&&upright&&m.stepFoot>=0&&side==m.stepFoot;
@@ -4015,6 +4091,11 @@ namespace
 						upright?(adaptiveArms?(side>=0&&arm?armAuthority[side]:0.f):m.imbalance):0.f);
 				}
 				else if(stepping) authority.spring=g_cfg.stepLegRelax;
+				if(stanceControl&&leg&&side>=0)
+				{
+					JointAuthority release=StanceLegAuthority(m.stanceVital,LegCapacity(m,side),m.kneeYield[side]);
+					authority.spring*=release.spring;authority.damping*=release.damping;
+				}
 				mul*=authority.spring;
 				if(fatigueActive) mul*=FatigueAvailability(m.jointFatigue[k]);
 				if (flinch && !leg && !arm && !headPart) mul *= 0.15f;         // une balle dans le tronc : le dos se plie
@@ -4041,6 +4122,11 @@ namespace
 					int side=SideOf(nm);
 					if(side>=0) damp*=1.f-0.25f*Unit(armAuthority[side]);
 				}
+				if(stanceControl&&IsLegBone(nm))
+				{
+					int side=SideOf(nm);
+					if(side>=0) damp*=StanceLegAuthority(m.stanceVital,LegCapacity(m,side),m.kneeYield[side]).damping;
+				}
 				if(fatigueActive) damp*=FatigueAvailability(m.jointFatigue[k]);
 				if (damp > 0.9f) damp = 0.9f;
 				damp = 1.f - powf(1.f - damp, dt * 60.f); // reglage donne pour 60 images/s, meme effet a tout framerate
@@ -4048,6 +4134,26 @@ namespace
 				ApplyRelativeAngularChange(ck, cp, wrel * -damp);
 			}
 			touched[k] = touched[p] = true;
+		}
+
+		// Guider le plan de flexion des genoux charges, pendant le relachement.
+		// La cible de BendTarget respecte la geometrie courante ; aucune
+		// extension forcee, aucun nouvel angle limite ni deplacement direct.
+		if(stanceControl&&upright&&g_cfg.sag>0.f)
+		{
+			V3 anterior=Norm(ToWorld(b[chest].rb,m.chestForwardLocal));
+			if(Len(anterior)>0.5f)
+			{
+				for(int side=0;side<2;++side)
+				{
+					if(!m.balanceGrounded[side]||side==m.stepFoot||m.kneeYield[side]<0.05f) continue;
+					int root=FindBody(b,n,side?"Bip01 R Thigh":"Bip01 L Thigh");
+					int knee=FindBody(b,n,side?"Bip01 R Calf":"Bip01 L Calf");
+					int foot=FindBody(b,n,side?"Bip01 R Foot":"Bip01 L Foot");
+					float effort=Unit(m.kneeYield[side]*m.stanceVital*LegCapacity(m,side));
+					GuideBend(b,root,knee,foot,anterior,m.legSegments[side],effort,dt,touched);
+				}
+			}
 		}
 
 		// 2. les mains se tendent pour amortir la chute

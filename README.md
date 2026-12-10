@@ -2,7 +2,14 @@
 
 Plugin xNVSE pour Fallout New Vegas : les PNJ **vivants** réagissent physiquement aux coups. Le mod est autonome : il remplace le mod Ragdolls (ne pas les activer ensemble). Conception : [docs/00-conception.md](docs/00-conception.md).
 
-État : version 0.33.0-alpha, **pas encore testée en jeu** (les calculs d'équilibre sont vérifiés hors du jeu par `test.cmd`). Les PNJ vivants restent ceux du jeu de base : tout se joue à leur mort, façon Euphoria, exagérée. Presque chaque mort (tir à la tête compris) commence par une **agonie debout** : ses jambes le portent en poussant sur le sol, il se retient, fait des pas pour se rattraper quand la balle ou son élan le déséquilibrent (point de capture), mouline des bras, regarde son tireur, porte la main à sa blessure, encaisse les balles suivantes (jambe touchée qui flanche, bras qui pend, dos qui plie). Il tombe quand il perd vraiment l'équilibre ou que ses forces sont parties, se protège en tombant, puis se tord au sol. Explosions, feu et courant ont leurs propres morts ; les créatures ont un modèle plus simple.
+État : version 0.34.0-alpha, **pas encore testée en jeu** (les calculs d'équilibre sont vérifiés hors du jeu par `test.cmd`). Les PNJ vivants restent ceux du jeu de base : tout se joue à leur mort, façon Euphoria, exagérée. Presque chaque mort (tir à la tête compris) commence par une **agonie debout** : ses jambes le portent en poussant sur le sol, il se retient, fait des pas pour se rattraper quand la balle ou son élan le déséquilibrent (point de capture), mouline des bras, regarde son tireur, porte la main à sa blessure, encaisse les balles suivantes (jambe touchée qui flanche, bras qui pend, dos qui plie). Il tombe quand il perd vraiment l'équilibre ou que ses forces sont parties, se protège en tombant, puis se tord au sol. Explosions, feu et courant ont leurs propres morts ; les créatures ont un modèle plus simple.
+
+## Nouveautés 0.34.0-alpha
+
+- Relâchement des humanoïdes adaptatifs : enveloppe de vitalité à pente continue, sans rallonger la durée de maintien. La vitalité observée ne remonte pas après un impact ou un recalage de l'horloge.
+- Chaque jambe développe un relâchement lissé selon sa capacité, sa charge et l'affaissement observé. La hauteur du bassin diminue en fonction des appuis porteurs dans l'amplitude fSag. Une jambe saine ne flanche pas du seul fait de porter la charge.
+- La pose mémorisée relâche ensemble le rappel et l'amortissement des jambes, y compris au début de la chute. La transition temporelle de la pose du corps converge vers fFallPose. Le guidage léger du genou sur un appui chargé réutilise la géométrie à deux segments ; il ne force pas un angle de flexion.
+- Les forces opposées et la projection conservatrice existantes restent en place. Aucun nouvel offset, hook ou réglage MCM. Les modes historiques, vivants et élémentaires ne changent pas. Les observations de charge et les limites anatomiques restent approximatives.
 
 ## Nouveautés 0.33.0-alpha
 

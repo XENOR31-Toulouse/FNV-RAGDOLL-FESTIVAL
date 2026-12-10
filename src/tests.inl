@@ -1295,6 +1295,69 @@ int main()
 			"bras equilibre : remise a zero apres discontinuite",0.f);
 	}
 
+	// 83. vitalite : enveloppe continue et limite de duree inchangee.
+	{
+		Check(StandVitality(0.f,2.f,0.5f)==1.f&&StandVitality(1.f,2.f,0.5f)==1.f,
+			"affaissement : maintien avant le relachement",1.f);
+		Check(fabsf(StandVitality(1.5f,2.f,0.5f)-0.5f)<1e-6f&&
+			StandVitality(2.f,2.f,0.5f)==0.f&&StandVitality(3.f,2.f,0.5f)==0.f,
+			"affaissement : termine a la duree prevue",0.f);
+		Check(StandVitality(1.001f,2.f,0.5f)>0.99999f&&StandVitality(1.999f,2.f,0.5f)<0.00001f,
+			"affaissement : pente douce aux extremites",StandVitality(1.999f,2.f,0.5f));
+		Check(StandVitality(0.f,0.f,0.5f)==0.f&&StandVitality(-1.f,2.f,0.5f)==0.f,
+			"affaissement : intervalle invalide refuse",0.f);
+		Check(StandVitality(1.4f,1.5f,0.5f)<StandVitality(1.4f,2.f,0.5f),
+			"affaissement : raccourcissement apres impact",0.f);
+		Check(StandPoseScale(0.f,0.4f)==0.4f&&StandPoseScale(1.f,0.4f)==1.f&&
+			StandPoseScale(0.5f,0.f)==0.5f,"affaissement : pose converge vers reglage de chute",0.f);
+	}
+	// 84. Relachement local, appui charge et hauteur desiree.
+	{
+		float healthy=KneeYieldDemand(1.f,1.f,1.f,0.7f,0.5f,true);
+		float unloaded=KneeYieldDemand(1.f,0.3f,0.f,1.f,0.f,false);
+		float loaded=KneeYieldDemand(1.f,0.3f,0.8f,0.7f,0.5f,true);
+		Check(healthy==0.f&&loaded>unloaded&&unloaded>0.f,"genou : faiblesse et charge requises",loaded);
+		Check(KneeYieldDemand(0.f,0.f,1.f,0.f,10.f,true)==1.f,
+			"genou : demande bornee",1.f);
+		float a=SmoothKneeYield(0.f,0.8f,0.04f,1.f);
+		float b=SmoothKneeYield(SmoothKneeYield(0.f,0.8f,0.02f,1.f),0.8f,0.02f,1.f);
+		Check(a>0.f&&a<0.8f&&fabsf(a-b)<1e-6f,"genou : relachement continu independant du pas",a);
+		Check(SmoothKneeYield(a,0.f,0.04f,1.f)<a&&SmoothKneeYield(a,0.f,0.f,1.f)==a,
+			"genou : reprise de charge graduelle, pas nul",a);
+		float load[2]={0.2f,0.8f},y[2]={0.8f,0.f};
+		float h1=StanceHeight(10.f,0.4f,1.f,load,y);
+		y[1]=0.8f;
+		float h2=StanceHeight(10.f,0.4f,1.f,load,y);
+		Check(h2<h1&&h1<10.f&&h2>=6.f,"genou : affaissement pondere par charge",h2);
+		Check(StanceHeight(10.f,0.f,0.f,load,y)==10.f&&
+			fabsf(StanceHeight(10.f,0.4f,0.f,load,y)-6.f)<1e-5f,"genou : amplitude fSag respectee",0.f);
+		JointAuthority full=StanceLegAuthority(1.f,1.f,0.f),weak=StanceLegAuthority(0.5f,0.3f,0.7f);
+		Check(full.spring==1.f&&full.damping==1.f&&weak.spring<0.5f&&weak.damping<0.5f,
+			"genou : rappel et amortissement relaches ensemble",weak.damping);
+		JointAuthority empty=StanceLegAuthority(0.f,0.f,1.f);
+		Check(empty.spring==0.f&&empty.damping>0.f&&empty.damping<0.15f,
+			"genou : faible amortissement residuel sans rappel",empty.damping);
+	}
+	// 85. Integration sur mannequin : une jambe faible cede davantage,
+	// la reaction lineaire reste opposee et la vitalite ne remonte pas.
+	{
+		Dummy d;d.m.dying=true;d.m.legPower[0]=0.25f;
+		bool touched[kMaxBodies]={};const char* why="";
+		bool ok=BalanceHumanoid(d.m,d.b,6,1,0,0.1f,dt,0.8f,1000,touched,why);
+		V3 momentum={};for(int k=0;k<6;++k) momentum=momentum+Load3(d.body[k].mem,hk::kLinVelocity)*MassOf(d.body[k].mem);
+		Check(ok&&d.m.stanceObserved&&d.m.kneeYield[0]>d.m.kneeYield[1]&&d.m.kneeYield[1]>0.f,
+			"affaissement : jambe blessee cede plus",d.m.kneeYield[0]);
+		Check(Len(momentum)<1e-3f,"affaissement : conservation lineaire",Len(momentum));
+		ok=BalanceHumanoid(d.m,d.b,6,1,0,0.1f,dt,0.9f,1017,touched,why);
+		Check(ok&&fabsf(d.m.stanceVital-0.8f)<1e-6f,"affaissement : vitalite ne remonte pas",d.m.stanceVital);
+		float previous=d.m.kneeYield[0];
+		ResetMotionObservations(d.m,1034);
+		Check(d.m.stanceObserved&&d.m.stanceVital==0.8f&&d.m.kneeYield[0]==previous,
+			"affaissement : recalage ne restaure pas la force",previous);
+		Dummy legacy;ok=BalanceHumanoid(legacy.m,legacy.b,6,1,0,0.1f,dt,0.8f,1000,touched,why);
+		Check(ok&&!legacy.m.stanceObserved&&legacy.m.kneeYield[0]==0.f,"affaissement : ancien controleur inchange",0.f);
+	}
+
 	// Pour information (pas un test) : ce qu'il fait selon la force de la poussee, sur 5 secondes
 	printf("\nPoussee (x h0/T0)  ->  resultat sur 5 s\n");
 	for (float push : {0.1f, 0.2f, 0.4f, 0.6f, 0.9f, 1.3f, 1.8f})
