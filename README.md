@@ -6,6 +6,9 @@ Plugin xNVSE pour Fallout New Vegas : les PNJ **vivants** réagissent physiqueme
 
 ## Nouveautés 0.18.0-alpha
 
+- Profil morphologique des créatures à partir des membres porteurs distaux, polygone convexe d'appui et point de capture ; bipèdes, quadrupèdes et multipèdes ont des exigences de contact différentes. Les squelettes non reconnus n'ont pas d'assistance debout expérimentale.
+- Limite des ragdolls pilotés réglable de 1 à 24 (8 par défaut), journal de coût CPU de la boucle des muscles facultatif. Pas de revendication de gain de FPS sans mesures en jeu.
+
 - Pas de récupération alternatifs : cible idéale, pas plus court ou décalé, élévation adaptée, rejet d'obstacle détecté et temporisation des recherches infructueuses. Le rayon ne remplace pas un balayage de volume de la jambe.
 - Un appui terrain doit être confirmé par un rayon et par un contact avec le même corps.
 - Accroche expérimentale à masse effective (inertie des deux corps au point de contact) : impulsions opposées au même point, force et durée bornées. Cela reste une contrainte virtuelle et non un objet hkpConstraintInstance natif.
@@ -93,7 +96,7 @@ Ce qu'il faut regarder dans le journal : la colonne « anime(keyframed) » ou «
 
 ## Réglages
 
-**En jeu** : menu pause, *Mod Configuration*, page **NV Reactive Ragdoll** (10 pages, 113 options : tous les réglages du .ini). Il faut [The Mod Configuration Menu](https://www.nexusmods.com/newvegas/mods/42507) et [MCM Extender](https://www.nexusmods.com/newvegas/mods/93642) ; sans eux, le mod marche quand même, réglable par le fichier. Les changements s'appliquent à la fermeture du menu pause.
+**En jeu** : menu pause, *Mod Configuration*, page **NV Reactive Ragdoll** (10 pages, 115 options : tous les réglages du .ini). Il faut [The Mod Configuration Menu](https://www.nexusmods.com/newvegas/mods/42507) et [MCM Extender](https://www.nexusmods.com/newvegas/mods/93642) ; sans eux, le mod marche quand même, réglable par le fichier. Les changements s'appliquent à la fermeture du menu pause.
 
 **Fichier** : `Data\Config\NVReactiveRagdoll.ini` (c'est là que le menu écrit), relu à chaque chargement de partie et dès qu'il change. Un .ini à l'ancienne place (`NVSE\Plugins\`, version 0.1.0) est encore lu s'il n'y en a pas dans `Config\`. La section `[RagdollAnim]` écrit les réglages natifs du jeu qui pilotent le mélange animation / physique ; le journal affiche leurs valeurs avant et après.
 

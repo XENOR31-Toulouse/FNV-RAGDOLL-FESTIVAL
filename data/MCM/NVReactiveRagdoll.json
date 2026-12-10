@@ -109,6 +109,36 @@
                     "type": 5
                 },
                 "9": {
+                    "title": "Mesures de performance",
+                    "enable": 1,
+                    "mouse": "Journalise toutes les 5 s le cout CPU des muscles, les acteurs et les rayons.",
+                    "vars": [
+                        {
+                            "configINI": "General:bPerformanceLog",
+                            "default": 0
+                        }
+                    ],
+                    "type": 5
+                },
+                "10": {
+                    "title": "Limite de ragdolls actifs",
+                    "enable": 1,
+                    "mouse": "Maximum de personnages pilotes en meme temps. Les autres gardent la physique native.",
+                    "vars": [
+                        {
+                            "configINI": "General:iMaxActiveRagdolls",
+                            "default": 8
+                        }
+                    ],
+                    "type": 2,
+                    "scale": {
+                        "valueDecimal": 0,
+                        "valueIncrement": 1,
+                        "valueMin": 1,
+                        "valueMax": 24
+                    }
+                },
+                "11": {
                     "title": "Laisser la place a Explosion Reactions",
                     "enable": 1,
                     "mouse": "Si Explosion Reactions est installe, il gere les vivants touches par une explosion.",

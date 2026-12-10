@@ -402,6 +402,23 @@ int main()
 		Check(PointVelocity(hand.mem,p).x>PointVelocity(object.mem,p).x,"accroche effective : point rapproche",PointVelocity(hand.mem,p).x);
 	}
 
+	// 25. morphologie : les extremites portantes, pas la tete ou la queue.
+	{
+		Body creature[8]={{"Body",nullptr,-1},{"Leg Front L",nullptr,0},{"Paw Front L",nullptr,1},{"Leg Front R",nullptr,0},{"Paw Front R",nullptr,3},{"Tail",nullptr,0},{"Head",nullptr,0},{"Wing",nullptr,0}};
+		int feet[16]={};
+		int count=SupportLimbs(creature,8,0,feet,16);
+		Check(count==2&&feet[0]==2&&feet[1]==4,"morphologie : extremites distales seules",float(count));
+		Check(!SupportLimbName("Tail claw")&&SupportLimbName("Left hind FOOT"),"morphologie : filtre des noms",1.f);
+	}
+	// 26. polygone d'appui : interieur, exterieur, points dupliques et segment.
+	{
+		V3 corners[5]={{-1,-1,0},{1,1,0},{-1,1,0},{1,-1,0},{-1,-1,1}},q={};
+		Check(FootprintDistance({0,0,0},corners,5,q)<1e-5f,"polygone : centre stable",0.f);
+		Check(fabsf(FootprintDistance({3,0,0},corners,5,q)-2.f)<1e-5f&&fabsf(q.x-1.f)<1e-5f,"polygone : distance exterieure",q.x);
+		V3 segment[3]={{-1,0,0},{1,0,0},{1,0,0}};
+		Check(fabsf(FootprintDistance({0,2,0},segment,3,q)-2.f)<1e-5f,"polygone : deux appuis",2.f);
+	}
+
 	// Pour information (pas un test) : ce qu'il fait selon la force de la poussee, sur 5 secondes
 	printf("\nPoussee (x h0/T0)  ->  resultat sur 5 s\n");
 	for (float push : {0.1f, 0.2f, 0.4f, 0.6f, 0.9f, 1.3f, 1.8f})

@@ -32,6 +32,8 @@ PAGES = [
         ("General", "bElements", "Feu, electricite, explosions", "Morts propres au feu, au courant et aux explosions.", B),
         ("General", "bReactPlayer", "Le joueur reagit aussi", "Seulement avec les reactions des vivants.", B),
         ("General", "bVerbose", "Journal detaille", "Une ligne par coup dans NVReactiveRagdoll.log (utile pour regler).", B),
+        ("General", "bPerformanceLog", "Mesures de performance", "Journalise toutes les 5 s le cout CPU des muscles, les acteurs et les rayons.", B),
+        ("General", "iMaxActiveRagdolls", "Limite de ragdolls actifs", "Maximum de personnages pilotes en meme temps. Les autres gardent la physique native.", "int", 1, 24, 1),
         ("Compatibility", "bYieldToExplosionReactions", "Laisser la place a Explosion Reactions",
          "Si Explosion Reactions est installe, il gere les vivants touches par une explosion.", B),
     ]),

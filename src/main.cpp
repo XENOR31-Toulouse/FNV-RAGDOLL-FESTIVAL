@@ -56,6 +56,8 @@ namespace
 		bool livingBalance = false;  // experimental : seulement un ragdoll deja dynamique
 		bool livingReactions = false; // 0 : les vivants restent ceux du jeu de base, tout se joue a la mort
 		bool verbose = true;
+		bool performanceLog = false;
+		int maxActiveRagdolls = 8;
 		bool reactPlayer = false;
 		int keyDump = VK_F8;
 		int keyPush = VK_F7;
@@ -216,6 +218,10 @@ namespace
 		Config c;
 		c.enabled = IniInt("General", "bEnabled", 1) != 0;
 		c.verbose = IniInt("General", "bVerbose", 1) != 0;
+		c.performanceLog = IniInt("General","bPerformanceLog",0)!=0;
+		c.maxActiveRagdolls = IniInt("General","iMaxActiveRagdolls",8);
+		if(c.maxActiveRagdolls<1) c.maxActiveRagdolls=1;
+		if(c.maxActiveRagdolls>24) c.maxActiveRagdolls=24;
 		c.reactPlayer = IniInt("General", "bReactPlayer", 0) != 0;
 		c.keyDump = IniInt("Debug", "iDumpKey", VK_F8);
 		c.keyPush = IniInt("Debug", "iPushKey", VK_F7);
@@ -684,7 +690,12 @@ namespace
 		return c;
 	}
 
-	bool IsHumanoid(const Body* b, int n) { return FindBody(b, n, "Bip01 L Hand") >= 0 && FindBody(b, n, "Bip01 R Hand") >= 0; }
+	bool IsHumanoid(const Body* b, int n)
+	{
+		for(const char* name:{"Bip01 Pelvis","Bip01 L Hand","Bip01 R Hand","Bip01 L Foot","Bip01 R Foot","Bip01 L Calf","Bip01 R Calf"})
+			if(FindBody(b,n,name)<0) return false;
+		return true;
+	}
 
 	// Pousse le corps i (part 1) et ses voisins directs, parent et enfants (part fNeighbourShare).
 	// Renvoie le nombre de corps effectivement pousses (0 si tout est anime).
@@ -903,8 +914,11 @@ namespace
 		bool recovery;
 		V3 chestForwardLocal;
 		DWORD recoveryStart;
+		int creatureFeetCount;
+		int creatureFeet[16]; // indices de squelette, seulement avec signature identique
+		float creatureHeight;
 	};
-	constexpr int kMaxMuscles = 8;
+	constexpr int kMaxMuscles = 24;
 	SInt32 KnockedState(void* actorRef); // plus bas
 	bool IsHighProcess(void* actorRef);
 	MuscleTask g_muscles[kMaxMuscles] = {};
@@ -925,6 +939,59 @@ namespace
 		return hash;
 	}
 
+	// Profil morphologique prudent : selectionner les extremites distales des membres porteurs nommes.
+	// Ne pas prendre tete, queue, ailes ou pinces pour des pieds.
+	bool ContainsToken(const char* text,const char* token)
+	{
+		if(!text) return false;
+		size_t len=strlen(token);
+		for(const char* p=text;*p;++p) if(!_strnicmp(p,token,len)) return true;
+		return false;
+	}
+	bool SupportLimbName(const char* name)
+	{
+		for(const char* token:{"tail","head","neck","jaw","wing","antenna","hand","arm","finger","pincer","tentacle"})
+			if(ContainsToken(name,token)) return false;
+		for(const char* token:{"foot","feet","paw","hoof","leg","toe","tars","ankle","claw"})
+			if(ContainsToken(name,token)) return true;
+		return false;
+	}
+	int SupportLimbs(const Body* b,int n,int chest,int* feet,int cap)
+	{
+		bool named[kMaxBodies]={}, hasDescendant[kMaxBodies]={};
+		for(int k=0;k<n;++k) named[k]=k!=chest&&SupportLimbName(b[k].name);
+		for(int k=0;k<n;++k) if(named[k])
+		{
+			for(int p=b[k].parent,guard=0;p>=0&&p<n&&guard<n;p=b[p].parent,++guard)
+				if(named[p]) hasDescendant[p]=true;
+		}
+		int count=0;
+		for(int k=0;k<n&&count<cap;++k) if(named[k]&&!hasDescendant[k]) feet[count++]=k;
+		return count;
+	}
+	const char* MorphologyName(int count)
+	{
+		return count==2?"bipede":count==3||count==4?"quadrupede":count>=5?"multipede":"inconnue";
+	}
+	bool CaptureCreatureProfile(MuscleTask& m,const Body* b,int n)
+	{
+		int chest=ChestOf(b,n);
+		if(chest<0) return false;
+		int count=SupportLimbs(b,n,chest,m.creatureFeet,16),good=0;
+		V3 c=BodyCenter(b[chest].rb); float height=0.f;
+		for(int j=0;j<count;++j)
+		{
+			int k=m.creatureFeet[j];
+			float h=c.z-BodyCenter(b[k].rb).z;
+			if(!std::isfinite(h)||h<=0.01f) continue;
+			m.creatureFeet[good++]=k; height+=h;
+		}
+		m.creatureFeetCount=good;
+		m.creatureHeight=good>=2?height/good:0.f;
+		if(g_cfg.verbose) Log("Profil creature %08X : %s, %d membres porteurs, hauteur %.2f",m.refID,MorphologyName(good),good,m.creatureHeight);
+		return good>=2&&m.creatureHeight>0.f;
+	}
+
 	// Photographie la pose du corps (celle que l'animation lui donnait au moment ou le ragdoll de mort demarre),
 	// et pour un humain debout les mesures de son equilibre. Renvoie false s'il n'est pas debout (assis, couche,
 	// deja a terre) : pas d'agonie debout.
@@ -938,7 +1005,7 @@ namespace
 		m.poseSignature = BodySignature(b,n);
 		m.hasPose = n > 1;
 		m.h0 = 0.f;
-		if (!IsHumanoid(b, n)) return m.hasPose; // creature : modele simple, sans pas
+		if (!IsHumanoid(b, n)) return m.hasPose && (!(g_cfg.creatureSupport&&g_cfg.terrainAware) || CaptureCreatureProfile(m,b,n));
 
 		int pelvis = FindBody(b, n, "Bip01 Pelvis"), chest = ChestOf(b, n), head = FindBody(b, n, "Bip01 Head");
 		int fl = FindBody(b, n, "Bip01 L Foot"), fr = FindBody(b, n, "Bip01 R Foot"), cl = FindBody(b, n, "Bip01 L Calf");
@@ -966,6 +1033,8 @@ namespace
 		if (!g_cfg.muscles || (dying ? !g_cfg.musclesOnDeath : !g_cfg.musclesOnKnockdown)) return nullptr;
 		if (At<UInt8>(target, form::kTypeID) == form::kType_Creature && !g_cfg.creatureMuscles) return nullptr;
 		MuscleTask* slot = nullptr;
+		int active=0;
+		for (MuscleTask& m : g_muscles) if(m.refID) ++active;
 		for (MuscleTask& m : g_muscles)
 		{
 			if (m.refID == RefID(target))
@@ -974,7 +1043,7 @@ namespace
 				slot = &m;
 				break;
 			}
-			if (!slot && !m.refID) slot = &m;
+			if (!slot && !m.refID && active<g_cfg.maxActiveRagdolls) slot = &m;
 		}
 		if (!slot) return nullptr; // trop de PNJ au sol en meme temps : les suivants tombent sans muscles
 		fallDir.z = 0.f;
@@ -1306,6 +1375,12 @@ namespace
 	// internal/jip_core.cpp (RayCastData/_GetRayCastObject, GPL-3), avec le groupe du pied.
 	// Refuse un hit inconnu, un acteur ou le propre corps ; aucun changement du monde physique.
 	// Experimental : le filtre et la validite du cdBody doivent etre confirmes dans FalloutNV.exe.
+	struct PerfCounters
+	{
+		unsigned rays=0, updates=0, frames=0, maxActors=0;
+		double ms=0.0, peak=0.0;
+		DWORD started=0;
+	} g_perf;
 	bool RaycastEnvironment(const Body* b, int n, UInt8* source, V3 a, V3 end, V3& hit, UInt8** hitBody = nullptr)
 	{
 #ifdef RR_TEST
@@ -1316,6 +1391,7 @@ namespace
 		{
 			void* tes = *(void**)terrain::kAddr_TES;
 			if (!tes || !At<void*>(source, hkworld::kWorldOfObject) || !std::isfinite(Len(end-a)) || Len(end-a) < 1e-5f) return false;
+			if(g_cfg.performanceLog) ++g_perf.rays;
 			alignas(16) UInt8 ray[terrain::kRaySize] = {};
 			float* from = &At<float>(ray, terrain::kRayFrom);
 			float* to = &At<float>(ray, terrain::kRayTo);
@@ -1850,32 +1926,96 @@ namespace
 
 	// Le modele des creatures utilise les extremites réellement en contact. Impulsions internes opposees,
 	// sans annulation de la gravite dans le vide. Cas inconnus : abandon de l'appui, pas de flottement.
-	bool CreatureContactSupport(const Body* b,int n,int chest,float vital,float dt,bool* touched)
+	// Distance au polygone convexe d'appui (XY). Avec 1/2 contacts : point/segment.
+	float CrossXY(V3 a,V3 b,V3 c) { return (b.x-a.x)*(c.y-a.y)-(b.y-a.y)*(c.x-a.x); }
+	float FootprintDistance(V3 p,const V3* points,int count,V3& nearest)
 	{
-		int ends[16]; int ne=LimbEnds(b,n,chest,ends,16);
-		bool supports[kMaxBodies]={}; float lowerMass=0.f, upperMass=0.f;
-		V3 c=BodyCenter(b[chest].rb);
-		for(int j=0;j<ne;++j)
+		p.z=0.f;
+		if(count<=0||count>16) { nearest=p; return 0.f; }
+		V3 s[16],hull[32];
+		for(int i=0;i<count;++i)
 		{
-			int k=ends[j];
-			if (!Dyn(b,k)) continue;
-			float height=c.z-BodyCenter(b[k].rb).z;
-			if(height<=0.01f || !FootHasFloor(b,n,b[k].rb,height)) continue;
-			if(supports[k]) continue;
-			float mass=MassOf(b[k].rb);
-			if(!(mass>0.f)) continue;
-			supports[k]=true; lowerMass+=mass;
+			s[i]=points[i]; s[i].z=0.f;
+			for(int j=i;j>0&&(s[j].x<s[j-1].x||(s[j].x==s[j-1].x&&s[j].y<s[j-1].y));--j)
+			{ V3 tmp=s[j];s[j]=s[j-1];s[j-1]=tmp; }
 		}
-		for(int k=0;k<n;++k) if(Dyn(b,k)&&!supports[k]) upperMass+=MassOf(b[k].rb);
-		if (!(lowerMass>0.f&&upperMass>0.f)) return false;
-		V3 gravity=GravityOf(b[chest].rb);
-		V3 dv=gravity*(-Clamp(g_cfg.balanceSupport*vital,0.f,1.f)*dt);
-		float ratio=upperMass/lowerMass,cap=10.f*Len(gravity)*dt;
-		if (Len(dv)*ratio>cap) dv=dv*(cap/(Len(dv)*ratio));
+		int unique=0;
+		for(int i=0;i<count;++i) if(!unique||Len(s[i]-s[unique-1])>=1e-5f) s[unique++]=s[i];
+		if(unique==1) return DistToSegmentXY(p,s[0],s[0],nearest);
+		int u=0;
+		for(int i=0;i<unique;++i)
+		{
+			while(u>=2&&CrossXY(hull[u-2],hull[u-1],s[i])<=0.f) --u;
+			hull[u++]=s[i];
+		}
+		int lower=u+1;
+		for(int i=unique-2;i>=0;--i)
+		{
+			while(u>=lower&&CrossXY(hull[u-2],hull[u-1],s[i])<=0.f) --u;
+			hull[u++]=s[i];
+		}
+		--u;
+		bool inside=u>=3;
+		float best=1e30f;
+		for(int i=0;i<u;++i)
+		{
+			V3 q; V3 a=hull[i],b=hull[(i+1)%u];
+			if(CrossXY(a,b,p)<-1e-5f) inside=false;
+			float d=DistToSegmentXY(p,a,b,q);
+			if(d<best) { best=d; nearest=q; }
+		}
+		if(inside) { nearest=p; return 0.f; }
+		return best;
+	}
+	bool CreatureContactSupport(MuscleTask& m,const Body* b,int n,int chest,float vital,float dt,bool* touched)
+	{
+		if(m.creatureFeetCount<2||m.creatureHeight<=0.f||!m.hasPose||m.poseCount!=n||m.poseSignature!=BodySignature(b,n)) return false;
+		bool supports[kMaxBodies]={};
+		float lowerMass=0.f,upperMass=0.f,total=0.f; V3 com={},vel={},points[16],supportV={};
+		int count=0; float base=0.f,h=m.creatureHeight;
+		V3 c=BodyCenter(b[chest].rb);
+		for(int j=0;j<m.creatureFeetCount;++j)
+		{
+			int k=m.creatureFeet[j];
+			if(k<0||k>=n||!Dyn(b,k)||supports[k]) continue;
+			V3 p=BodyCenter(b[k].rb);
+			if(c.z-p.z<0.20f*h || !FootHasFloor(b,n,b[k].rb,h)) continue;
+			float mass=MassOf(b[k].rb);
+			if(!(mass>0.f)||!Finite(p)) continue;
+			supports[k]=true; lowerMass+=mass;
+			points[count++]=p; base+=p.z; supportV=supportV+Load3(b[k].rb,hk::kLinVelocity);
+		}
+		int minContacts=m.creatureFeetCount>=5?3:m.creatureFeetCount>=3?2:1;
+		if(count<minContacts||!(lowerMass>0.f)) return false;
 		for(int k=0;k<n;++k) if(Dyn(b,k))
 		{
-			AddLinVel(b[k].rb,supports[k]?dv*-ratio:dv);
-			touched[k]=true;
+			float mass=MassOf(b[k].rb); total+=mass;
+			com=com+BodyCenter(b[k].rb)*mass; vel=vel+Load3(b[k].rb,hk::kLinVelocity)*mass;
+			if(!supports[k]) upperMass+=mass;
+		}
+		if(!(upperMass>0.f&&total>0.f)||!Finite(com)||!Finite(vel)||!Finite(supportV)) return false;
+		com=com*(1.f/total); vel=vel*(1.f/total); supportV=supportV*(1.f/count); base/=count;
+		V3 gravity=GravityOf(b[chest].rb);
+		float g=Len(gravity),t0=sqrtf(h/g);
+		V3 cp=com+(vel-supportV)*t0; cp.z=0.f;
+		V3 closest; float d=FootprintDistance(cp,points,count,closest);
+		if(d>1.1f*h || c.z-base<0.35f*h) return false;
+		float morph=m.creatureFeetCount>=5?1.f:m.creatureFeetCount>=3?0.80f:0.60f;
+		float power=Clamp(vital,0.f,1.f)*morph;
+		V3 err=closest-com; err.z=0;
+		V3 rel=vel-supportV; rel.z=0;
+		V3 ah=(err*(1.6f*g/h)-rel*(1.3f/t0))*power;
+		float capH=g*fmaxf(0.f,g_cfg.friction)*power,l=Len(ah);
+		if(l>capH&&l>0.f) ah=ah*(capH/l);
+		float az=Clamp(g+(h-(c.z-base))*4.f*g/h-(vel.z-supportV.z)*3.f/t0,0.f,2.f*g)
+			*Clamp(g_cfg.balanceSupport*power,0.f,1.f);
+		V3 dv={ah.x*dt,ah.y*dt,az*dt};
+		float ratio=upperMass/lowerMass,cap=10.f*g*dt;
+		if(!Finite(dv)||!std::isfinite(ratio)) return false;
+		if(Len(dv)*ratio>cap) dv=dv*(cap/(Len(dv)*ratio));
+		for(int k=0;k<n;++k) if(Dyn(b,k))
+		{
+			AddLinVel(b[k].rb,supports[k]?dv*-ratio:dv); touched[k]=true;
 		}
 		return true;
 	}
@@ -1914,7 +2054,10 @@ namespace
 	// Renvoie false quand la tache est finie
 	bool UpdateMuscle(MuscleTask& m, DWORD now)
 	{
-		if (forms::LookupByID(m.refID) != m.ref) return false;
+		if (!g_cfg.muscles || forms::LookupByID(m.refID) != m.ref) return false;
+		if(m.dying&&!g_cfg.musclesOnDeath) return false;
+		if(!m.dying&&!g_cfg.musclesOnKnockdown) return false;
+		if(!g_cfg.creatureMuscles&&At<UInt8>(m.ref,form::kTypeID)==form::kType_Creature) return false;
 		float age = (now - m.start) / 1000.f;
 		if (age > m.duration) return false;
 		SInt32 knocked=m.dying ? 0 : KnockedState(m.ref);
@@ -2112,7 +2255,7 @@ namespace
 		}
 		else if (upright && !humanoid && g_cfg.creatureSupport && g_cfg.terrainAware)
 		{
-			if (!CreatureContactSupport(b,n,chest,vital,dt,touched))
+			if (!CreatureContactSupport(m,b,n,chest,vital,dt,touched))
 			{
 				if(m.dying) m.duration-=m.death.upTime-age;
 				m.death.upTime=age; upright=false;
@@ -2352,16 +2495,35 @@ namespace
 
 	void UpdateMuscles()
 	{
-		DWORD now = ReactionNow();
-		for (MuscleTask& m : g_muscles)
+		DWORD now=ReactionNow();
+		LARGE_INTEGER begin={},end={},freq={};
+		bool profile=g_cfg.performanceLog&&QueryPerformanceFrequency(&freq)&&QueryPerformanceCounter(&begin);
+		if(profile&&!g_perf.started) g_perf.started=GetTickCount();
+		unsigned actors=0;
+		for(MuscleTask& m:g_muscles)
 		{
-			if (!m.refID) continue;
-			if (!SafeUpdateMuscle(m, now))
+			if(!m.refID) continue;
+			++actors;
+			if(!SafeUpdateMuscle(m,now))
 			{
-				if (g_cfg.verbose) Log("Muscles de %08X : fin apres %lu ms", m.refID, now - m.start);
-				m.refID = 0;
+				if(g_cfg.verbose) Log("Muscles de %08X : fin apres %lu ms",m.refID,now-m.start);
+				m.refID=0;
 			}
 		}
+		if(profile&&QueryPerformanceCounter(&end))
+		{
+			double ms=1000.0*double(end.QuadPart-begin.QuadPart)/double(freq.QuadPart);
+			g_perf.ms+=ms; ++g_perf.frames; g_perf.updates+=actors;
+			if(ms>g_perf.peak) g_perf.peak=ms;
+			if(actors>g_perf.maxActors) g_perf.maxActors=actors;
+			if(GetTickCount()-g_perf.started>=5000)
+			{
+				Log("PERF muscles : moyenne %.3f ms/image, pic %.3f ms, %u acteurs max, %u mises a jour, %u rayons",
+					g_perf.ms/g_perf.frames,g_perf.peak,g_perf.maxActors,g_perf.updates,g_perf.rays);
+				g_perf=PerfCounters{};
+			}
+		}
+		else if(!g_cfg.performanceLog) g_perf=PerfCounters{};
 	}
 
 	// ------------------------------------------------------------------ coup fatal : poussee differee
