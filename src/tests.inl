@@ -667,6 +667,56 @@ int main()
 		Check(stays&&healthy.m.steps==0&&fabsf(healthy.Height()-10.f)<0.35f,"equilibre adaptatif : maintien symetrique sans pas",healthy.Height());
 	}
 
+	// 45. posture initiale : accepter la course, refuser les poses basses / couchees / en vol.
+	{
+		Check(StandingGeometry(9.f,9.f,10.f,10.f,1.f),"posture : debout",1.f);
+		Check(StandingGeometry(5.f,9.f,10.f,10.f,0.9f),"posture : une jambe etendue",1.f);
+		Check(!StandingGeometry(5.f,6.f,10.f,10.f,1.f),"posture : bassin bas",0.f);
+		Check(!StandingGeometry(9.f,9.f,10.f,10.f,0.3f),"posture : tronc couche",0.f);
+		Check(!StandingGeometry(9.f,9.f,0.f,10.f,1.f),"posture : longueur invalide",0.f);
+		Check(AirborneAtImpact(-7.f,10.f,9.8f)&&!AirborneAtImpact(1.f,10.f,9.8f),"posture : vitesse verticale distinguee",1.f);
+	}
+	// 46. impacts successifs : severite, perte de force locale et aucune prolongation.
+	{
+		float weak=HitRemaining(2.f,0.4f,0.f,true),strong=HitRemaining(2.f,0.4f,1.f,true);
+		Check(strong<weak&&weak<2.f,"impact : severite module le maintien",strong);
+		Check(HitRemaining(0.02f,1.f,1.f,true)<=0.02f&&HitRemaining(0.f,1.f,1.f,true)==0.f,"impact : jamais rallonger",0.f);
+		float a=HitLimbPower(1.f,0.3f,0.f,true),b=HitLimbPower(1.f,0.3f,1.f,true);
+		Check(a>b&&a<1.f&&HitLimbPower(b,0.3f,1.f,true)<b,"impact : affaiblissement local cumulatif",b);
+		Check(fabsf(HitLimbPower(1.f,0.3f,0.f,false)-0.3f)<1e-5f,"impact : mode historique conserve",0.3f);
+	}
+	// 47. cause de mort : candidats recents et confirmes, jamais un ancien coup non fatal.
+	{
+		Check(FreshDeathCandidate(false,199)&&FreshDeathCandidate(false,200),"mort : candidat recent",1.f);
+		Check(!FreshDeathCandidate(false,201)&&!FreshDeathCandidate(false,1000),"mort : candidat perime",0.f);
+		Check(FreshDeathCandidate(true,1000),"mort : impact confirme garde pendant attente physique",1.f);
+	}
+
+	// 48. gestes au sol : repos, asymetrie, extinction, limites et posture.
+	{
+		FloorDrive a=GroundDrive(0.37f,3.f,1.f,0.f,0,0.6f),b=GroundDrive(0.37f,3.f,1.f,0.f,1,0.6f);
+		Check(a.effort>0.85f&&b.effort==0.f,"sol adaptatif : alternance des membres",a.effort);
+		Check(GroundDrive(0.74f,3.f,1.f,0.f,0,0.6f).effort<1e-5f,"sol adaptatif : transition sans effort",0.f);
+		Check(GroundDrive(3.f,3.f,1.f,0.f,0,0.6f).effort==0.f,"sol adaptatif : extinction finale",0.f);
+		Check(a.curl>=0.25f&&a.curl<0.6f,"sol adaptatif : repli borne",a.curl);
+		V3 sh={0.4f,0,0.3f},chest={0,0,0.3f},pel={0,-1,0.3f};
+		V3 prone=GroundHandTarget(sh,chest,pel,{0,0,-1},1.f,a),supine=GroundHandTarget(sh,chest,pel,{0,0,1},1.f,a);
+		Check(prone.z>=sh.z-0.081f&&Len(prone-sh)<=0.951f,"sol adaptatif : main non dirigee sous le tronc",prone.z);
+		Check(supine.z>prone.z&&Len(supine-sh)<=0.951f,"sol adaptatif : posture change la cible",supine.z);
+	}
+	// 49. le plafond naturel des petits membres est plus faible sans depasser le MCM.
+	{
+		float a=LimbSpeedLimit(4.f,0.1f,9.8f),b=LimbSpeedLimit(4.f,1.f,9.8f);
+		Check(a>0.f&&a<b&&b<=4.f,"morphologie : limite selon la longueur",a);
+		Check(LimbSpeedLimit(0.f,1.f,9.8f)==0.f&&LimbSpeedLimit(1.f,10.f,9.8f)==1.f,"morphologie : plafond utilisateur",1.f);
+		Check(LimbSpeedLimit(4.f,0.f,9.8f)==4.f,"morphologie : repli pour longueur inconnue",4.f);
+		FakeBody f[2];InitBody(f[0],{0,0,0},2.f,2.f);InitBody(f[1],{0,1,0},6.f,6.f);
+		Body bodies[2]={{"Hand",f[0].mem,1},{"Chest",f[1].mem,-1}};
+		PullAdaptiveLimb(bodies,0,1,{100,0,0},1.f,dt,0.1f);
+		V3 va=Load3(f[0].mem,hk::kLinVelocity),vb=Load3(f[1].mem,hk::kLinVelocity);
+		Check(Len(va-vb)<=a+1e-5f&&Len(va*2.f+vb*6.f)<1e-5f,"morphologie : traction bornee et conservative",Len(va-vb));
+	}
+
 	// Pour information (pas un test) : ce qu'il fait selon la force de la poussee, sur 5 secondes
 	printf("\nPoussee (x h0/T0)  ->  resultat sur 5 s\n");
 	for (float push : {0.1f, 0.2f, 0.4f, 0.6f, 0.9f, 1.3f, 1.8f})
