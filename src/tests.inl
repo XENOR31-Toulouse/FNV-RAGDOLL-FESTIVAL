@@ -994,6 +994,44 @@ int main()
 		g_mockRay=nullptr;mockSurface=nullptr;
 	}
 
+	// 66. cycle de vie d'un acteur renverse et retour a l'animation.
+	{
+		MuscleTask m={};m.needsKnockdown=true;m.stepFoot=0;m.liveBalance=true;
+		Check(LivingGate(m,0)==LiveGate::Wait,"vivant : attend le renversement natif",0.f);
+		Check(LivingGate(m,1)==LiveGate::Drive&&m.observedKnockdown&&!m.liveBalance&&m.stepFoot==-1,
+			"vivant : abandon de l'ancien equilibre debout",1.f);
+		Check(LivingGate(m,2)==LiveGate::Drive,"vivant : ragdoll natif actif",1.f);
+		Check(LivingGate(m,0)==LiveGate::Stop,"vivant : retour animation, arret immediat",0.f);
+		m=MuscleTask{};m.nativeTask=true;
+		Check(LivingGate(m,0)==LiveGate::Drive&&LivingGate(m,1)==LiveGate::Stop,"vivant : feedback distinct du renversement",1.f);
+		Check(LivingGate(m,3)==LiveGate::Stop&&LivingGate(m,-1)==LiveGate::Stop,"vivant : etat non compatible",0.f);
+	}
+	// 67. autorite bornee et liberation progressive du feedback.
+	{
+		Check(LivingEnvelope(0.f,1.f)==0.f&&LivingEnvelope(1.f,1.f)==0.f,"vivant : aucune force aux bornes",0.f);
+		Check(LivingEnvelope(0.05f,1.f)>0.f&&LivingEnvelope(0.05f,1.f)<1.f&&LivingEnvelope(0.5f,1.f)==1.f,
+			"vivant : mise en force progressive",LivingEnvelope(0.05f,1.f));
+		Check(LivingEnvelope(0.95f,1.f)<LivingEnvelope(0.85f,1.f),"vivant : liberation progressive",LivingEnvelope(0.95f,1.f));
+		Check(LivingEnvelope(0.05f,0.10f)<=1.f&&LivingEnvelope(0.f,0.f)==0.f,"vivant : duree courte bornee",1.f);
+		Dummy d;d.m.hasPose=true;d.m.poseCount=6;d.m.poseSignature=BodySignature(d.b,6);
+		for(int k=0;k<6;++k){d.m.pose[k]=RotOf(d.body[k].mem);At<UInt8>(d.body[k].mem,hk::kMotionType)=hk::kKeyframed;}
+		At<UInt8>(d.body[1].mem,hk::kMotionType)=hk::kBox;SetRot(d.body[1],AxisAngle({0,0,1},0.5f));
+		Check(UpdatePartialFeedback(d.m,d.b,6,dt,0.f)==0&&Len(Load3(d.body[1].mem,hk::kAngVelocity))==0.f,
+			"feedback : aucune autorite, aucune ecriture",0.f);
+		Check(UpdatePartialFeedback(d.m,d.b,6,dt,0.5f)==1&&Len(Load3(d.body[1].mem,hk::kAngVelocity))>0.f&&
+			Len(Load3(d.body[0].mem,hk::kAngVelocity))==0.f,"feedback : membre seul, autorite reduite",1.f);
+	}
+	// 68. demande de feedback identifiee par generation, meme acteur et meme image.
+	{
+		int actor=0;PendingPush p={};MuscleTask m={};
+		p.refID=m.refID=1;p.ref=m.ref=&actor;p.feedbackSerial=m.taskSerial=7;m.nativeTask=true;m.start=100;
+		Check(MatchesFeedbackTask(p,m,200),"feedback : generation valide",1.f);
+		m.taskSerial=8;
+		Check(!MatchesFeedbackTask(p,m,200),"feedback : ancienne demande rejetee",0.f);
+		m.taskSerial=7;
+		Check(!MatchesFeedbackTask(p,m,351),"feedback : demande trop ancienne",0.f);
+	}
+
 	// Pour information (pas un test) : ce qu'il fait selon la force de la poussee, sur 5 secondes
 	printf("\nPoussee (x h0/T0)  ->  resultat sur 5 s\n");
 	for (float push : {0.1f, 0.2f, 0.4f, 0.6f, 0.9f, 1.3f, 1.8f})

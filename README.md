@@ -2,7 +2,15 @@
 
 Plugin xNVSE pour Fallout New Vegas : les PNJ **vivants** réagissent physiquement aux coups. Le mod est autonome : il remplace le mod Ragdolls (ne pas les activer ensemble). Conception : [docs/00-conception.md](docs/00-conception.md).
 
-État : version 0.28.0-alpha, **pas encore testée en jeu** (les calculs d'équilibre sont vérifiés hors du jeu par `test.cmd`). Les PNJ vivants restent ceux du jeu de base : tout se joue à leur mort, façon Euphoria, exagérée. Presque chaque mort (tir à la tête compris) commence par une **agonie debout** : ses jambes le portent en poussant sur le sol, il se retient, fait des pas pour se rattraper quand la balle ou son élan le déséquilibrent (point de capture), mouline des bras, regarde son tireur, porte la main à sa blessure, encaisse les balles suivantes (jambe touchée qui flanche, bras qui pend, dos qui plie). Il tombe quand il perd vraiment l'équilibre ou que ses forces sont parties, se protège en tombant, puis se tord au sol. Explosions, feu et courant ont leurs propres morts ; les créatures ont un modèle plus simple.
+État : version 0.29.0-alpha, **pas encore testée en jeu** (les calculs d'équilibre sont vérifiés hors du jeu par `test.cmd`). Les PNJ vivants restent ceux du jeu de base : tout se joue à leur mort, façon Euphoria, exagérée. Presque chaque mort (tir à la tête compris) commence par une **agonie debout** : ses jambes le portent en poussant sur le sol, il se retient, fait des pas pour se rattraper quand la balle ou son élan le déséquilibrent (point de capture), mouline des bras, regarde son tireur, porte la main à sa blessure, encaisse les balles suivantes (jambe touchée qui flanche, bras qui pend, dos qui plie). Il tombe quand il perd vraiment l'équilibre ou que ses forces sont parties, se protège en tombant, puis se tord au sol. Explosions, feu et courant ont leurs propres morts ; les créatures ont un modèle plus simple.
+
+## Nouveautés 0.29.0-alpha
+
+- Réactions vivantes (opt-in) : une tâche de chute attend l'état de renversement natif et abandonne immédiatement son contrôle au retour à l'animation. Un changement de squelette met fin à une tâche vivante.
+- Mise en force et relâchement progressifs des muscles et du feedback partiel ; les parents animés restent sous l'autorité du moteur. Les demandes différées de feedback identifient la génération de tâche, et ne peuvent pas activer un ancien événement sur une nouvelle tâche.
+- Les chutes non mortelles entièrement dynamiques bénéficient également de la projection conservatrice ; le feedback natif partiel en reste exclu.
+
+Les fonctions vivantes restent désactivées par défaut. Aucun nouvel offset mémoire ni hook. Le plugin ne force pas l'état de relevage du moteur, et ne prétend pas posséder son feedback natif.
 
 ## Nouveautés 0.28.0-alpha
 
