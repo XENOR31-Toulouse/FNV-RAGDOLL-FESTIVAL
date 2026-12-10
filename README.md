@@ -2,7 +2,17 @@
 
 Plugin xNVSE pour Fallout New Vegas : les PNJ **vivants** réagissent physiquement aux coups. Le mod est autonome : il remplace le mod Ragdolls (ne pas les activer ensemble). Conception : [docs/00-conception.md](docs/00-conception.md).
 
-État : version 0.29.0-alpha, **pas encore testée en jeu** (les calculs d'équilibre sont vérifiés hors du jeu par `test.cmd`). Les PNJ vivants restent ceux du jeu de base : tout se joue à leur mort, façon Euphoria, exagérée. Presque chaque mort (tir à la tête compris) commence par une **agonie debout** : ses jambes le portent en poussant sur le sol, il se retient, fait des pas pour se rattraper quand la balle ou son élan le déséquilibrent (point de capture), mouline des bras, regarde son tireur, porte la main à sa blessure, encaisse les balles suivantes (jambe touchée qui flanche, bras qui pend, dos qui plie). Il tombe quand il perd vraiment l'équilibre ou que ses forces sont parties, se protège en tombant, puis se tord au sol. Explosions, feu et courant ont leurs propres morts ; les créatures ont un modèle plus simple.
+État : version 0.30.0-alpha, **pas encore testée en jeu** (les calculs d'équilibre sont vérifiés hors du jeu par `test.cmd`). Les PNJ vivants restent ceux du jeu de base : tout se joue à leur mort, façon Euphoria, exagérée. Presque chaque mort (tir à la tête compris) commence par une **agonie debout** : ses jambes le portent en poussant sur le sol, il se retient, fait des pas pour se rattraper quand la balle ou son élan le déséquilibrent (point de capture), mouline des bras, regarde son tireur, porte la main à sa blessure, encaisse les balles suivantes (jambe touchée qui flanche, bras qui pend, dos qui plie). Il tombe quand il perd vraiment l'équilibre ou que ses forces sont parties, se protège en tombant, puis se tord au sol. Explosions, feu et courant ont leurs propres morts ; les créatures ont un modèle plus simple.
+
+## Nouveautés 0.30.0-alpha
+
+- Synchronisation : aucun rattrapage d'impulsion après un intervalle moteur supérieur à 75 ms ou PSI supérieur à 50 ms. Entre 50 et 75 ms en mode normal, les forces restent plafonnées à 50 ms mais les observations utilisent l'intervalle réel. Les observations cinématiques, pas et ancres de contact sont invalidés sans rallonger la réaction. Le mode PSI reste expérimental, et les durées restent basées sur l'horloge de réaction ; il ne s'agit pas d'un hook de sous-pas Havok.
+- Budget de huit prédictions d'impact facultatives par image (au plus seize rayons de prédiction), avec rotation de l'ordre des acteurs. Les rayons nécessaires pour confirmer les appuis ne sont pas soumis à ce budget.
+- bPerformanceLog affiche aussi les avances, attentes et recalages PSI, les images longues ignorées et les prédictions différées.
+- Mort électrique : oscillations intégrées de 4 à 6 Hz, phases propres aux articulations et couples opposés entre os dynamiques. La réaction vivante électrique optionnelle utilise aussi des impulsions intégrées. Les réglages de force restent utilisés, mais leur réponse effective change.
+- Feu : les cibles des mains évoluent continûment dans le repère du tronc et les jambes oscillent par couples internes limités, au lieu de recevoir des impulsions aléatoires indépendantes. Les effets vivants du feu restent inchangés.
+
+Aucun nouvel offset ni hook ; les modes natifs restent optionnels. Aucun gain de performances mesuré dans le jeu.
 
 ## Nouveautés 0.29.0-alpha
 

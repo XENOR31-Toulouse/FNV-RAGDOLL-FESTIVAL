@@ -343,7 +343,7 @@ int main()
 		Check(fabsf(p.Advance(&w,1.02f)-0.02f)<1e-5f,"PSI : avance de simulation",0.02f);
 		Check(p.Advance(&w,0.1f)<0.f,"PSI : recul/recalage",-1.f);
 		Check(p.Advance(&w2,1.f)<0.f,"PSI : changement de monde",-1.f);
-		Check(p.Advance(&w2,1.1f)<=0.05f,"PSI : delta plafonne",0.05f);
+		Check(p.Advance(&w2,1.1f)<0.f,"PSI : intervalle trop long recalibre",-1.f);
 	}
 	// 20. accroche souple : force limitee, casse en cas d'etirement ou de surcharge.
 	{
@@ -1045,6 +1045,73 @@ int main()
 		Check(GateRecovery(RecoveryStage::Wait,false,0.04f,stable)==RecoveryStage::Wait&&stable==0.f,
 			"relever : perte appui remet le compteur a zero",stable);
 		Check(GateRecovery(RecoveryStage::Tuck,false,0.04f,stable)==RecoveryStage::Tuck,"relever : preparation sans soulever le tronc",0.f);
+	}
+
+	// 70. cadence et invalidation des observations apres un saut de temps.
+	{
+		ReactionClock clock;
+		clock.Advance(0.10f,false);
+		Check(clock.discontinuity&&clock.dt==0.05f,"horloge : intervalle reel signale",clock.dt);
+		clock.Advance(0.016f,false);
+		Check(!clock.discontinuity,"horloge : reprise normale",clock.dt);
+		clock.Advance(0.065f,false);
+		Check(!clock.discontinuity&&clock.dt==0.05f&&fabsf(clock.observationDt-0.065f)<1e-6f,
+			"horloge : image lente, force plafonnee et mesure reelle",clock.observationDt);
+		clock.SuspendUnknown();clock.Advance(0.016f,false);
+		Check(clock.discontinuity,"horloge : reprise apres lecture inconnue",0.f);
+		clock.Advance(1.f,true);
+		Check(!clock.discontinuity&&clock.dt==0.f,"horloge : pause distincte du blocage",0.f);
+		PsiSample p={};int world=0;
+		p.Advance(&world,1.f);
+		Check(p.Advance(&world,1.20f)<0.f&&p.initialized,"PSI : aucun rattrapage artificiel",-1.f);
+		Check(fabsf(p.Advance(&world,1.22f)-0.02f)<1e-5f,"PSI : reprise apres recalage",0.02f);
+		Check(p.Advance(nullptr,1.22f)<0.f&&!p.initialized,"PSI : monde disparu invalide le cache",0.f);
+		Check(p.Advance(&world,1.23f)<0.f,"PSI : retour au meme monde reinitialise",-1.f);
+		MuscleTask m={};m.floor.entered=m.floor.active=m.floor.sampled=true;m.floor.started=1.5f;
+		m.duration=4.f;m.reflex.sampled=true;m.stepFoot=0;m.stepAnchor.surface=reinterpret_cast<UInt8*>(&world);
+		m.grip[0].other=reinterpret_cast<UInt8*>(&world);m.recoveryStable=0.15f;m.braceValid[0]=true;
+		ResetMotionObservations(m,1000);
+		Check(!m.floor.active&&!m.floor.sampled&&m.floor.entered&&m.floor.started==1.5f&&m.duration==4.f,
+			"horloge : reprise sans rallonger la mort",m.duration);
+		Check(!m.reflex.sampled&&m.stepFoot==-1&&!m.stepAnchor.surface&&!m.grip[0].other&&!m.braceValid[0]&&m.recoveryStable==0.f,
+			"horloge : anciennes ancres et observations oubliees",0.f);
+	}
+	// 71. budget de predictions optionnelles.
+	{
+		unsigned budget=PredictionBudget(24);
+		Check(budget==8&&PredictionBudget(2)==2&&PredictionBudget(0)==0,"budget : maximum huit predictions par image",float(budget));
+		int used=0;for(int i=0;i<24;++i) if(TakePredictionBudget(budget)) ++used;
+		Check(used==8&&budget==0&&!TakePredictionBudget(budget),"budget : aucun depassement",float(used));
+	}
+
+	// 72. courant : integration de phase continue sur differents pas.
+	{
+		V3 sums[3]={};const int fps[3]={30,60,120};
+		for(int j=0;j<3;++j)
+		{
+			float step=1.f/fps[j];
+			for(int k=1;k<=fps[j]/2;++k) sums[j]=sums[j]+OscillationImpulse(123u,k*step,step,1.5f);
+		}
+		Check(Len(sums[0]-sums[1])<2e-4f&&Len(sums[0]-sums[2])<2e-4f,
+			"courant : impulsion integree equivalente a 30/60/120 Hz",Len(sums[0]-sums[2]));
+		V3 full={};for(int k=1;k<=120;++k) full=full+OscillationImpulse(123u,k/120.f,1.f/120.f,1.5f);
+		Check(Len(full)<2e-4f,"courant : aucune derive sur une periode complete",Len(full));
+		V3 a=OscillationImpulse(123u,0.2f,0.05f,1.5f),b=OscillationImpulse(124u,0.2f,0.05f,1.5f);
+		Check(Finite(a)&&Len(a)<=4.5001f&&Len(a-b)>0.01f,"courant : amplitude bornee et phases distinctes",Len(a));
+		Check(Len(OscillationImpulse(1u,0.f,dt,1.f))==0.f&&Len(OscillationImpulse(1u,1.f,0.1f,1.f))==0.f&&
+			Len(OscillationImpulse(1u,1.f,dt,0.f))==0.f,"courant : intervalle ou force invalide refuse",0.f);
+		FakeBody x,y;InitBody(x,{0,0,0},2.f,2.f);InitBody(y,{0,1,0},4.f,4.f);
+		Check(ApplyRelativeAngularChange(x.mem,y.mem,a)&&
+			Len(Load3(x.mem,hk::kAngVelocity)*2.f+Load3(y.mem,hk::kAngVelocity)*4.f)<1e-5f,
+			"courant : couple interne conserve le moment angulaire",0.f);
+	}
+	// 73. feu : mouvement continu et direction unitaire, pas de changement abrupt de cible.
+	{
+		V3 a=FireDirection(123u,0.30f,0.30f),b=FireDirection(123u,0.301f,0.30f);
+		Check(fabsf(Len(a)-1.f)<1e-5f&&a.z>0.f&&Len(a-b)<0.04f,"feu : cible continue et bornee",Len(a-b));
+		Check(Len(a-FireDirection(124u,0.30f,0.30f))>0.01f,"feu : phases propres aux membres",1.f);
+		Check(Len(FireDirection(123u,0.1f,0.f))>0.99f&&Len(FireDirection(123u,-1.f,0.3f))==0.f,
+			"feu : periode limitee, temps invalide refuse",0.f);
 	}
 
 	// Pour information (pas un test) : ce qu'il fait selon la force de la poussee, sur 5 secondes
