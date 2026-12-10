@@ -19,8 +19,8 @@
 
 namespace
 {
-	constexpr UInt32 kPluginVersion = 8;            // pour xNVSE : entier qui augmente a chaque version publiee
-	constexpr const char* kVersionName = "0.8.0-alpha"; // pour les joueurs : version du paquet
+	constexpr UInt32 kPluginVersion = 9;            // pour xNVSE : entier qui augmente a chaque version publiee
+	constexpr const char* kVersionName = "0.9.0-alpha"; // pour les joueurs : version du paquet
 	constexpr const char* kPluginName = "NVReactiveRagdoll";
 
 	PluginHandle g_handle = 0xFFFFFFFF;
@@ -110,6 +110,7 @@ namespace
 		// Equilibre des humains. Tout est sans unite : les longueurs en hauteur de bassin (h0), les temps en
 		// T0 = racine(h0 / gravite), le temps de chute naturel du corps. Les reglages valent donc quelle que soit
 		// l'echelle du moteur physique.
+		bool terrainAware = false;  // experimental : contacts Havok et raycasts, a valider en jeu
 		float legStiffness = 16.f;    // ressort des jambes (x gravite / h0)
 		float legDamping = 8.f;       // son amortissement (critique = 2 racine(raideur))
 		float legMaxForce = 2.5f;     // force maximale des jambes, en poids du corps
@@ -253,6 +254,7 @@ namespace
 		c.flinchTime = IniFloat("Balance", "fFlinchTime", c.flinchTime);
 		c.headLook = IniFloat("Balance", "fHeadLook", c.headLook);
 		// [Stand] : nouvelles cles (0.8), sans unite ; les anciennes cles de pas de [Balance] ne sont plus lues
+		c.terrainAware = IniInt("Stand", "bTerrainAware", 0) != 0;
 		c.legStiffness = IniFloat("Stand", "fLegStiffness", c.legStiffness);
 		c.legDamping = IniFloat("Stand", "fLegDamping", c.legDamping);
 		c.legMaxForce = IniFloat("Stand", "fLegMaxForce", c.legMaxForce);
@@ -957,6 +959,107 @@ namespace
 	bool Dyn(const Body* b, int k) { return k >= 0 && hk::IsDynamic(At<UInt8>(b[k].rb, hk::kMotionType)); }
 	float Clamp(float v, float lo, float hi) { return v < lo ? lo : v > hi ? hi : v; }
 
+	// Ne garde que les corps de l'environnement dans le meme monde. Ni le propre squelette
+	// ni les autres acteurs / phantoms ne peuvent servir d'appui.
+	bool IsSupportSurface(const Body* b, int n, const UInt8* source, const UInt8* other)
+	{
+		if (!source || !other || source == other || At<UInt8>(other, hk::kCollisionType) != 1) return false;
+		void* world = At<void*>(source, hkworld::kWorldOfObject);
+		if (!world || At<void*>(other, hkworld::kWorldOfObject) != world) return false;
+		for (int k = 0; k < n; ++k)
+			if (b[k].rb == other) return false;
+		switch (At<UInt8>(other, hk::kLayerType) & 0x7F)
+		{
+		case 1: case 2: case 3: case 4: case 9: case 10: case 13: case 17:
+			return true; // statique, anim statique, transparent, clutter, arbres, props, terrain, sol
+		default: return false;
+		}
+	}
+
+	// Liste de contacts (pas les contraintes du squelette) : JIP NiNode::GetContactObjects.
+	// Ce n'est pas encore une mesure de la normale ou de la force de contact.
+	bool HasSupportContact(const Body* b, int n, const UInt8* foot)
+	{
+		__try
+		{
+			const UInt8* arr = At<const UInt8*>(foot, hk::kContactsArr);
+			UInt16 count = At<UInt16>(foot, hk::kContactsSize);
+			UInt16 cap = At<UInt16>(foot, hk::kContactsCap);
+			if (!arr || count > cap || count > 128) return false;
+			for (UInt16 k = 0; k < count; ++k)
+				if (IsSupportSurface(b, n, foot, At<UInt8*>(arr + k * hk::kContactStride, hk::kContactBody)))
+					return true;
+			return false;
+		}
+		__except (EXCEPTION_EXECUTE_HANDLER)
+		{
+			return false;
+		}
+	}
+
+	// Raycast vertical dans les unites Havok. Structure et appel repris de JIP LN NVSE
+	// internal/jip_core.cpp (RayCastData/_GetRayCastObject, GPL-3), avec le groupe du pied.
+	// Refuse un hit inconnu, un acteur ou le propre corps ; aucun changement du monde physique.
+	// Experimental : le filtre et la validite du cdBody doivent etre confirmes dans FalloutNV.exe.
+	bool ProbeSurface(const Body* b, int n, UInt8* source, V3 p, float h0, float& z)
+	{
+#ifdef RR_TEST
+		(void)b; (void)n; (void)source; (void)p; (void)h0; (void)z;
+		return false; // aucun monde Havok dans le mannequin
+#else
+		__try
+		{
+			void* tes = *(void**)terrain::kAddr_TES;
+			if (!tes || !At<void*>(source, hkworld::kWorldOfObject) || !(h0 > 0.f)) return false;
+			alignas(16) UInt8 ray[terrain::kRaySize] = {};
+			float* from = &At<float>(ray, terrain::kRayFrom);
+			float* to = &At<float>(ray, terrain::kRayTo);
+			from[0] = to[0] = p.x;
+			from[1] = to[1] = p.y;
+			from[2] = p.z + 0.45f * h0;
+			to[2] = p.z - 0.65f * h0;
+			At<UInt32>(ray, terrain::kRayFilter) =
+				(UInt32(At<UInt16>(source, hk::kGroup)) << 16) | terrain::kProjectileLayer;
+			At<float>(ray, terrain::kRayFraction) = 1.f;
+			At<UInt32>(ray, 0x44) = 0xFFFFFFFF;
+			At<UInt32>(ray, 0x50) = 0xFFFFFFFF;
+			((void*(__thiscall*)(void*, void*, UInt32))terrain::kAddr_CastRay)(tes, ray, 1);
+			float fraction = At<float>(ray, terrain::kRayFraction);
+			if (!(fraction >= 0.f && fraction < 1.f)) return false;
+			UInt8* cd = At<UInt8*>(ray, terrain::kRayCdBody);
+			if (!cd) return false;
+			for (int k = 0; k < 8; ++k)
+			{
+				UInt8* parent = At<UInt8*>(cd, hk::kCdBodyParent);
+				if (!parent)
+				{
+					if (!IsSupportSurface(b, n, source, cd - hk::kCdBody)) return false;
+					z = from[2] + fraction * (to[2] - from[2]);
+					return std::isfinite(z);
+				}
+				cd = parent;
+			}
+			return false;
+		}
+		__except (EXCEPTION_EXECUTE_HANDLER)
+		{
+			return false;
+		}
+#endif
+	}
+
+	// Conserve la hauteur du centre du pied au-dessus de la surface ; refuse les marches
+	// trop hautes et les vides. Fonction separee pour les tests hors du jeu.
+	bool LandingHeight(float footZ, float supportZ, float targetZ, float h0, float& result)
+	{
+		if (!std::isfinite(footZ) || !std::isfinite(supportZ) || !std::isfinite(targetZ) ||
+			!std::isfinite(h0) || h0 <= 0.f) return false;
+		float delta = targetZ - supportZ;
+		if (delta > 0.30f * h0 || delta < -0.45f * h0) return false;
+		result = footZ + delta;
+		return std::isfinite(result);
+	}
+
 	// Equilibre d'un humain mourant, facon Euphoria. Renvoie false quand il a perdu l'equilibre (`why` dit pourquoi).
 	//
 	// Unites : longueurs en h0 (hauteur du bassin debout), temps en T0 = racine(h0 / g), le temps de chute naturel du
@@ -991,6 +1094,8 @@ namespace
 
 		const float g = Len(GravityOf(b[chest].rb));
 		const float h0 = m.h0;
+		if (!std::isfinite(g) || !std::isfinite(h0) || !std::isfinite(dt) || g <= 0.f || h0 <= 0.f || dt <= 0.f)
+		{ why = "parametres physiques invalides"; return false; }
 		const float T0 = sqrtf(h0 / g);
 		const V3 up = {0.f, 0.f, 1.f};
 
@@ -1021,6 +1126,8 @@ namespace
 		{
 			float vz = Load3(b[foot[s]].rb, hk::kLinVelocity).z;
 			grounded[s] = s != m.stepFoot && pel.z - fp[s].z > 0.3f * h0 && fabsf(vz) < 0.8f * h0 / T0;
+			if (grounded[s] && g_cfg.terrainAware)
+				grounded[s] = HasSupportContact(b, n, b[foot[s]].rb);
 			if (!grounded[s]) continue;
 			++ng;
 			base += fp[s].z;
@@ -1043,22 +1150,35 @@ namespace
 		auto pushOffLegs = [&](V3 a)
 		{
 			V3 dv = a * dt;
+			const float cap = 10.f * g * dt;
+			float factor[2] = {}, scale = 1.f;
+			// Le plafond doit reduire TOUTE l'impulsion, pas seulement la reaction des jambes.
+			// Sinon le controleur injecte de la quantite de mouvement dans le corps.
+			for (int s = 0; s < 2; ++s)
+			{
+				if (!grounded[s]) continue;
+				float share = powerSum > 0.f ? m.legPower[s] / powerSum : 1.f / ng;
+				float ml = MassOf(b[calf[s]].rb) + MassOf(b[foot[s]].rb);
+				if (!(ml > 0.f)) return;
+				factor[s] = -Mup * share / ml;
+				float l = Len(dv * factor[s]);
+				if (l > cap && l > 0.f)
+				{
+					float smax = cap / l;
+					if (smax < scale) scale = smax;
+				}
+			}
+			dv = dv * scale;
 			for (int k = 0; k < n; ++k)
 			{
 				if (lower[k] || !Dyn(b, k)) continue;
 				AddLinVel(b[k].rb, dv);
 				touched[k] = true;
 			}
-			float cap = 10.f * g * dt; // une jambe en l'air ne part pas comme une balle : au plus 10 g
 			for (int s = 0; s < 2; ++s)
 			{
 				if (!grounded[s]) continue;
-				float share = powerSum > 0.f ? m.legPower[s] / powerSum : 1.f / ng;
-				float ml = MassOf(b[calf[s]].rb) + MassOf(b[foot[s]].rb);
-				if (ml <= 0.f) continue;
-				V3 r = dv * (-Mup * share / ml);
-				float l = Len(r);
-				if (l > cap) r = r * (cap / l);
+				V3 r = dv * factor[s];
 				AddLinVel(b[calf[s]].rb, r);
 				AddLinVel(b[foot[s]].rb, r);
 				touched[calf[s]] = touched[foot[s]] = true;
@@ -1112,12 +1232,26 @@ namespace
 				V3 reach = {t.x - other.x, t.y - other.y, 0.f};
 				float maxStep = 0.9f * h0; // pas plus long que la jambe
 				if (Len(reach) > maxStep) reach = Norm(reach) * maxStep;
-				m.stepTarget = {other.x + reach.x, other.y + reach.y, other.z};
-				m.stepStart = fp[f];
-				m.stepFoot = f;
-				m.stepDur = Clamp(g_cfg.stepTime * T0, 0.05f, 2.f);
-				m.stepEnd = now + (DWORD)(m.stepDur * 1000.f);
-				++m.steps;
+				V3 landing = {other.x + reach.x, other.y + reach.y, other.z};
+				bool validLanding = true;
+				if (g_cfg.terrainAware)
+				{
+					float supportZ = 0.f, targetZ = 0.f;
+					UInt8* source = b[foot[1 - f]].rb;
+					validLanding = ProbeSurface(b, n, source, other, h0, supportZ)
+						&& ProbeSurface(b, n, source, landing, h0, targetZ)
+						&& LandingHeight(other.z, supportZ, targetZ, h0, landing.z);
+					// Sans sol confirme, ne lance pas un pas dans le vide ; l'equilibre peut echouer.
+				}
+				if (validLanding)
+				{
+					m.stepTarget = landing;
+					m.stepStart = fp[f];
+					m.stepFoot = f;
+					m.stepDur = Clamp(g_cfg.stepTime * T0, 0.05f, 2.f);
+					m.stepEnd = now + (DWORD)(m.stepDur * 1000.f);
+					++m.steps;
+				}
 			}
 		}
 		if (m.stepFoot >= 0)

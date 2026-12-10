@@ -2,7 +2,15 @@
 
 Plugin xNVSE pour Fallout New Vegas : les PNJ **vivants** réagissent physiquement aux coups. Le mod est autonome : il remplace le mod Ragdolls (ne pas les activer ensemble). Conception : [docs/00-conception.md](docs/00-conception.md).
 
-État : version 0.8.0-alpha, **pas encore testée en jeu** (les calculs d'équilibre sont vérifiés hors du jeu par `test.cmd`). Les PNJ vivants restent ceux du jeu de base : tout se joue à leur mort, façon Euphoria, exagérée. Presque chaque mort (tir à la tête compris) commence par une **agonie debout** : ses jambes le portent en poussant sur le sol, il se retient, fait des pas pour se rattraper quand la balle ou son élan le déséquilibrent (point de capture), mouline des bras, regarde son tireur, porte la main à sa blessure, encaisse les balles suivantes (jambe touchée qui flanche, bras qui pend, dos qui plie). Il tombe quand il perd vraiment l'équilibre ou que ses forces sont parties, se protège en tombant, puis se tord au sol. Explosions, feu et courant ont leurs propres morts ; les créatures ont un modèle plus simple.
+État : version 0.9.0-alpha, **pas encore testée en jeu** (les calculs d'équilibre sont vérifiés hors du jeu par `test.cmd`). Les PNJ vivants restent ceux du jeu de base : tout se joue à leur mort, façon Euphoria, exagérée. Presque chaque mort (tir à la tête compris) commence par une **agonie debout** : ses jambes le portent en poussant sur le sol, il se retient, fait des pas pour se rattraper quand la balle ou son élan le déséquilibrent (point de capture), mouline des bras, regarde son tireur, porte la main à sa blessure, encaisse les balles suivantes (jambe touchée qui flanche, bras qui pend, dos qui plie). Il tombe quand il perd vraiment l'équilibre ou que ses forces sont parties, se protège en tombant, puis se tord au sol. Explosions, feu et courant ont leurs propres morts ; les créatures ont un modèle plus simple.
+
+## Nouveautés 0.9.0-alpha (expérimentales)
+
+- Correction du plafond de force des jambes : une réduction commune des deux impulsions préserve la quantité de mouvement.
+- Option `[Stand] bTerrainAware=1` (désactivée par défaut, aussi dans le MCM) : les pieds doivent être en contact avec un corps de l'environnement, et un rayon vertical cherche la surface du prochain pas. Si le rayon ne confirme pas une surface praticable, le pas n'est pas lancé.
+- Tests hors jeu : conservation de la quantité de mouvement, filtrage des contacts et hauteur des marches. Le mannequin ne valide pas les appels Havok natifs.
+
+**À valider dans le jeu** : comparer avec l'option désactivée sur terrain plat, marches, pentes, bord de falaise, près d'un mur et avec plusieurs PNJ. Les contacts n'exposent pas encore de normale ni de force de support ; un mur peut donc être pris pour un appui. Les raycasts natifs sont fondés sur JIP LN NVSE ([havok.h](https://github.com/jazzisparis/JIP-LN-NVSE/blob/main/internal/havok.h), [jip_core.cpp](https://github.com/jazzisparis/JIP-LN-NVSE/blob/main/internal/jip_core.cpp), [netimmerse.cpp](https://github.com/jazzisparis/JIP-LN-NVSE/blob/main/internal/netimmerse.cpp)). Le filtre, le résultat cdBody et la disponibilité des contacts restent à vérifier en jeu. Pas de hook de pas physique Havok ni de mélange d'animation des vivants supplémentaire dans cette version.
 
 ## Prérequis
 
@@ -54,7 +62,7 @@ Ce qu'il faut regarder dans le journal : la colonne « anime(keyframed) » ou «
 
 ## Réglages
 
-**En jeu** : menu pause, *Mod Configuration*, page **NV Reactive Ragdoll** (10 pages, 105 options : tous les réglages du .ini). Il faut [The Mod Configuration Menu](https://www.nexusmods.com/newvegas/mods/42507) et [MCM Extender](https://www.nexusmods.com/newvegas/mods/93642) ; sans eux, le mod marche quand même, réglable par le fichier. Les changements s'appliquent à la fermeture du menu pause.
+**En jeu** : menu pause, *Mod Configuration*, page **NV Reactive Ragdoll** (10 pages, 106 options : tous les réglages du .ini). Il faut [The Mod Configuration Menu](https://www.nexusmods.com/newvegas/mods/42507) et [MCM Extender](https://www.nexusmods.com/newvegas/mods/93642) ; sans eux, le mod marche quand même, réglable par le fichier. Les changements s'appliquent à la fermeture du menu pause.
 
 **Fichier** : `Data\Config\NVReactiveRagdoll.ini` (c'est là que le menu écrit), relu à chaque chargement de partie et dès qu'il change. Un .ini à l'ancienne place (`NVSE\Plugins\`, version 0.1.0) est encore lu s'il n'y en a pas dans `Config\`. La section `[RagdollAnim]` écrit les réglages natifs du jeu qui pilotent le mélange animation / physique ; le journal affiche leurs valeurs avant et après.
 

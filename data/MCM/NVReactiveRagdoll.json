@@ -494,6 +494,18 @@
             "enable": 1,
             "options": {
                 "1": {
+                    "title": "Contacts et terrain (experimental)",
+                    "enable": 1,
+                    "mouse": "Exige un contact physique du pied et cherche le sol avant chaque pas. A tester en jeu ; desactiver en cas de probleme.",
+                    "vars": [
+                        {
+                            "configINI": "Stand:bTerrainAware",
+                            "default": 0
+                        }
+                    ],
+                    "type": 5
+                },
+                "2": {
                     "title": "Adherence des pieds",
                     "enable": 1,
                     "mouse": "Plus bas = il fait des pas plus vite ; plus haut = il encaisse sur place.",
@@ -511,7 +523,7 @@
                         "valueMax": 1.5
                     }
                 },
-                "2": {
+                "3": {
                     "title": "Retenue",
                     "enable": 1,
                     "mouse": "Force qui le ramene au-dessus de ses pieds.",
@@ -529,7 +541,7 @@
                         "valueMax": 10
                     }
                 },
-                "3": {
+                "4": {
                     "title": "Retenue : amortissement",
                     "enable": 1,
                     "mouse": "Plus haut = il s'arrete plus net.",
@@ -547,7 +559,7 @@
                         "valueMax": 10
                     }
                 },
-                "4": {
+                "5": {
                     "title": "Jambes : raideur",
                     "enable": 1,
                     "mouse": "Ressort des jambes qui portent le corps.",
@@ -565,7 +577,7 @@
                         "valueMax": 60
                     }
                 },
-                "5": {
+                "6": {
                     "title": "Jambes : amortissement",
                     "enable": 1,
                     "mouse": "8 = sans rebond pour une raideur de 16.",
@@ -583,7 +595,7 @@
                         "valueMax": 30
                     }
                 },
-                "6": {
+                "7": {
                     "title": "Jambes : force maximale",
                     "enable": 1,
                     "mouse": "En poids du corps. Sous 1, il ne tient pas debout.",
@@ -601,7 +613,7 @@
                         "valueMax": 6
                     }
                 },
-                "7": {
+                "8": {
                     "title": "Genoux qui plient",
                     "enable": 1,
                     "mouse": "Part de sa hauteur perdue quand ses forces s'en vont.",
@@ -619,7 +631,7 @@
                         "valueMax": 0.8
                     }
                 },
-                "8": {
+                "9": {
                     "title": "Tronc tenu droit",
                     "enable": 1,
                     "mouse": "Rappel du tronc vers la verticale.",
@@ -637,7 +649,7 @@
                         "valueMax": 10
                     }
                 },
-                "9": {
+                "10": {
                     "title": "Duree d'un pas",
                     "enable": 1,
                     "mouse": "1 = un temps de chute naturel du corps (~0,3 s).",
@@ -655,7 +667,7 @@
                         "valueMax": 3
                     }
                 },
-                "10": {
+                "11": {
                     "title": "Anticipation des pas",
                     "enable": 1,
                     "mouse": "1 = le pied va la ou il faut pour s'arreter.",
@@ -673,7 +685,7 @@
                         "valueMax": 3
                     }
                 },
-                "11": {
+                "12": {
                     "title": "Hauteur du pas",
                     "enable": 1,
                     "mouse": "En hauteurs de bassin.",
@@ -691,7 +703,7 @@
                         "valueMax": 0.5
                     }
                 },
-                "12": {
+                "13": {
                     "title": "Zone sans pas",
                     "enable": 1,
                     "mouse": "Rayon autour de ses pieds ou il n'a pas besoin de faire un pas.",
@@ -709,7 +721,7 @@
                         "valueMax": 0.5
                     }
                 },
-                "13": {
+                "14": {
                     "title": "Inclinaison maximale",
                     "enable": 1,
                     "mouse": "Degres : au-dela, il a perdu l'equilibre et tombe.",
@@ -727,7 +739,7 @@
                         "valueMax": 90
                     }
                 },
-                "14": {
+                "15": {
                     "title": "Hauteur minimale",
                     "enable": 1,
                     "mouse": "Bassin plus bas que cette part de sa hauteur : ses jambes ont lache.",

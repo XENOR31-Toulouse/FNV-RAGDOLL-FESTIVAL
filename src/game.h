@@ -163,6 +163,16 @@ namespace hk
 {
 	constexpr UInt32 kCollisionType = 0x28;   // UInt8 : 1 = corps rigide
 	constexpr UInt32 kFriction = 0x90;
+	// JIP LN NVSE internal/havok.h : hkpWorldObject, ConstraintContact, hkpRigidBody.
+	constexpr UInt32 kLayerType = 0x2C;
+	constexpr UInt32 kGroup = 0x2E;
+	constexpr UInt32 kContactsArr = 0xAC;
+	constexpr UInt32 kContactsSize = 0xB0;
+	constexpr UInt32 kContactsCap = 0xB2;
+	constexpr UInt32 kContactStride = 0x30;
+	constexpr UInt32 kContactBody = 0x08;
+	constexpr UInt32 kCdBody = 0x10;
+	constexpr UInt32 kCdBodyParent = 0x0C;
 	constexpr UInt32 kMotion = 0xE0;          // hkpMotion integre
 	constexpr UInt32 kMotionType = 0xE8;      // UInt8
 	constexpr UInt32 kRotation = 0xF0;        // hkMatrix3x4 : 3 colonnes hkVector4
@@ -192,6 +202,17 @@ namespace hk
 
 	// Echelle Havok de Fallout 3 / New Vegas : 1 unite Havok = 7 unites du jeu.
 	constexpr float kGameToHavok = 1.0f / 7.0f;
+}
+
+// ---- Raycast monde (JIP LN NVSE internal/jip_core.cpp, RayCastData) ----
+namespace terrain
+{
+	constexpr UInt32 kAddr_TES = 0x11DEA10; // TES** (nvse/GameData.h)
+	constexpr UInt32 kAddr_CastRay = 0x458440; // thiscall(TES*, RayCastData*, 1)
+	constexpr UInt32 kRaySize = 0xB0;
+	constexpr UInt32 kRayFrom = 0x00, kRayTo = 0x10, kRayFilter = 0x24;
+	constexpr UInt32 kRayFraction = 0x40, kRayCdBody = 0x80;
+	constexpr UInt32 kProjectileLayer = 6;
 }
 
 // ---- Interface et reglages ----

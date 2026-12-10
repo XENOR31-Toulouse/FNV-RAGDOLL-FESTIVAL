@@ -218,6 +218,58 @@ int main()
 		Check(ok && d.Height() < 9.95f && d.Height() > 8.f, "jambe touchee : il s'affaisse un peu mais tient", d.Height());
 	}
 
+	// 10. plafond des reactions : une impulsion interne conserve la quantite de mouvement,
+	// meme lorsque les jambes sont legeres et que le plafond de 10 g s'applique.
+	{
+		Dummy d;
+		for (int k = 2; k < 6; ++k) At<float>(d.body[k].mem, hk::kInvMass) = 10.f;
+		bool touched[kMaxBodies] = {};
+		const char* why = "";
+		bool ok = BalanceHumanoid(d.m, d.b, 6, 1, 0, 0.f, dt, 1.f, 1000, touched, why);
+		V3 momentum = {0, 0, 0};
+		for (int k = 0; k < 6; ++k)
+			momentum = momentum + Load3(d.body[k].mem, hk::kLinVelocity) * MassOf(d.body[k].mem);
+		float dv = Len(Load3(d.body[4].mem, hk::kLinVelocity));
+		Check(ok && Len(momentum) < 1e-3f, "plafond des jambes : quantite de mouvement conservee", Len(momentum));
+		Check(dv > 0.f && dv <= 10.f * 9.8f * dt + 1e-4f, "plafond des jambes : acceleration maximale", dv);
+	}
+
+	// 11. contact natif : seul un corps externe de l'environnement est accepte.
+	{
+		Dummy d;
+		FakeBody floor;
+		InitBody(floor, {0, 0, 0}, 100.f, 100.f);
+		UInt8 world[32] = {};
+		At<void*>(floor.mem, hkworld::kWorldOfObject) = world;
+		At<void*>(d.body[4].mem, hkworld::kWorldOfObject) = world;
+		At<void*>(d.body[1].mem, hkworld::kWorldOfObject) = world;
+		At<UInt8>(floor.mem, hk::kCollisionType) = 1;
+		At<UInt8>(floor.mem, hk::kLayerType) = 13;
+		At<UInt8>(d.body[1].mem, hk::kCollisionType) = 1;
+		At<UInt8>(d.body[1].mem, hk::kLayerType) = 1;
+		alignas(16) UInt8 contact[hk::kContactStride] = {};
+		At<UInt8*>(contact, hk::kContactBody) = floor.mem;
+		At<const UInt8*>(d.body[4].mem, hk::kContactsArr) = contact;
+		At<UInt16>(d.body[4].mem, hk::kContactsSize) = 1;
+		At<UInt16>(d.body[4].mem, hk::kContactsCap) = 1;
+		Check(HasSupportContact(d.b, 6, d.body[4].mem), "contact : terrain externe accepte", 1.f);
+		At<UInt8>(floor.mem, hk::kLayerType) = 8;
+		Check(!HasSupportContact(d.b, 6, d.body[4].mem), "contact : autre acteur refuse", 0.f);
+		At<UInt8*>(contact, hk::kContactBody) = d.body[1].mem;
+		Check(!HasSupportContact(d.b, 6, d.body[4].mem), "contact : propre squelette refuse", 0.f);
+		At<UInt16>(d.body[4].mem, hk::kContactsSize) = 2;
+		Check(!HasSupportContact(d.b, 6, d.body[4].mem), "contact : taille incoherente refusee", 0.f);
+	}
+
+	// 12. hauteur de reception : les marches praticables sont suivies, les vides et murs refuses.
+	{
+		float z = 0.f;
+		Check(LandingHeight(1.f, 0.f, 2.f, 10.f, z) && fabsf(z - 3.f) < 1e-5f, "pas : hauteur de marche conservee", z);
+		Check(LandingHeight(1.f, 0.f, -2.f, 10.f, z) && fabsf(z + 1.f) < 1e-5f, "pas : descente praticable", z);
+		Check(!LandingHeight(1.f, 0.f, 4.f, 10.f, z), "pas : marche trop haute refusee", z);
+		Check(!LandingHeight(1.f, 0.f, -5.f, 10.f, z), "pas : vide trop profond refuse", z);
+	}
+
 	// Pour information (pas un test) : ce qu'il fait selon la force de la poussee, sur 5 secondes
 	printf("\nPoussee (x h0/T0)  ->  resultat sur 5 s\n");
 	for (float push : {0.1f, 0.2f, 0.4f, 0.6f, 0.9f, 1.3f, 1.8f})

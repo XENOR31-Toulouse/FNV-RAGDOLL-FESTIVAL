@@ -59,6 +59,7 @@ PAGES = [
         ("Balance", "fFallPose", "Pose gardee en tombant", "0 = tombe comme un sac.", "float", 0, 1, 0.05),
     ]),
     ("Agonie : equilibre et pas", [
+        ("Stand", "bTerrainAware", "Contacts et terrain (experimental)", "Exige un contact physique du pied et cherche le sol avant chaque pas. A tester en jeu ; desactiver en cas de probleme.", B),
         ("Stand", "fGrip", "Adherence des pieds", "Plus bas = il fait des pas plus vite ; plus haut = il encaisse sur place.", "float", 0, 1.5, 0.05),
         ("Stand", "fHoldGain", "Retenue", "Force qui le ramene au-dessus de ses pieds.", "float", 0, 10, 0.1),
         ("Stand", "fHoldDamping", "Retenue : amortissement", "Plus haut = il s'arrete plus net.", "float", 0, 10, 0.1),
