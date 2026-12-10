@@ -607,6 +607,66 @@ int main()
 		Check(ok&&d.m.balanceGrounded[0]&&d.m.balanceGrounded[1],"appui : instantane avant les impulsions",1.f);
 	}
 
+	// 41. transfert de charge, pas d'appui fictif et dechargement de la jambe blessee.
+	{
+		V3 feet[2]={{-1,0,0},{1,0,0}};bool grounded[2]={true,true};
+		float cap[2]={1.f,1.f},load[2]={};
+		LoadDistribution({0,0,3},feet,grounded,cap,dt,1.f,load);
+		Check(fabsf(load[0]-0.5f)<1e-5f&&fabsf(load[0]+load[1]-1.f)<1e-5f,"charge : repartition symetrique",load[0]);
+		LoadDistribution({1,0,3},feet,grounded,cap,dt,1.f,load);
+		Check(load[1]>0.5f&&load[1]<0.8f,"charge : transfert progressif vers le centre de masse",load[1]);
+		cap[1]=0.15f;for(int i=0;i<120;++i) LoadDistribution({0,0,3},feet,grounded,cap,dt,1.f,load);
+		Check(load[0]>0.8f,"charge : decharge de la jambe faible",load[0]);
+		grounded[0]=false;LoadDistribution({0,0,3},feet,grounded,cap,dt,1.f,load);
+		Check(load[0]==0.f&&load[1]==1.f,"charge : appui perdu retire immediatement",load[0]);
+		grounded[1]=false;LoadDistribution({0,0,3},feet,grounded,cap,dt,1.f,load);
+		Check(load[0]+load[1]==0.f,"charge : aucun pied au sol",0.f);
+	}
+	// 42. pas lateral, choix de l'appui et pas croise borne.
+	{
+		V3 feet[2]={{-1,0,0},{1,0,0}},right={1,0,0};bool grounded[2]={true,true};
+		float cap[2]={1.f,1.f},load[2]={0.5f,0.5f};
+		Check(AdaptiveSwingFoot({5,0,0},feet,grounded,cap,load,right,10.f)==1,"pas adaptatif : jambe du cote du desequilibre",1.f);
+		cap[0]=0.05f;
+		Check(AdaptiveSwingFoot({5,0,0},feet,grounded,cap,load,right,10.f)==-1,"pas adaptatif : aucun appui et balancement suffisants",0.f);
+		cap[0]=0.2f;cap[1]=1.f;load[0]=0.1f;load[1]=0.9f;
+		Check(AdaptiveSwingFoot({0,6,0},feet,grounded,cap,load,right,10.f)==0,"pas adaptatif : garde la jambe forte en appui",0.f);
+		grounded[0]=false;
+		Check(AdaptiveSwingFoot({0,5,0},feet,grounded,cap,load,right,10.f)==0,"pas adaptatif : ne leve pas le seul appui",0.f);
+		V3 arc;
+		V3 a=AdaptiveLanding({-4,2,0},feet[1],right,{-1,0,0},0,10.f,2.f,1.f,arc);
+		Check(a.x<feet[1].x&&Len(arc)<1e-5f,"pas adaptatif : separation normale",a.x);
+		V3 cross=AdaptiveLanding({6,0,0},feet[1],right,{1,0,0},0,10.f,2.f,1.f,arc);
+		Check(cross.x>feet[1].x&&cross.x-feet[1].x<=2.5001f&&Len(arc)>0.f,"pas adaptatif : croisement limite et arc",cross.x);
+		V3 uncross=AdaptiveLanding({6,0,0},feet[1],right,{1,0,0},0,10.f,2.f,1.f,arc,false);
+		Check(uncross.x<feet[1].x&&Len(arc)<1e-5f,"pas adaptatif : croisement interdit en mode terrain",uncross.x);
+		V3 farTarget=AdaptiveLanding({0,100,0},feet[0],right,{0,1,0},1,10.f,2.f,1.f,arc);
+		Check(Len(farTarget-feet[0])<=9.0001f,"pas adaptatif : longueur bornee",Len(farTarget-feet[0]));
+	}
+	// 43. fatigue : accumulation locale, monotone et relative au temps naturel.
+	{
+		float a=AccumulateFatigue(0.f,0.8f,0.04f,1.f);
+		float b=AccumulateFatigue(AccumulateFatigue(0.f,0.8f,0.02f,1.f),0.8f,0.02f,1.f);
+		Check(a>0.f&&fabsf(a-b)<1e-6f,"fatigue : accumulation independante du pas",a);
+		Check(AccumulateFatigue(0.9f,1.f,10.f,1.f)==1.f&&FatigueAvailability(1.f)>0.39f,"fatigue : bornes",FatigueAvailability(1.f));
+		Dummy d;AddAngVel(d.body[2].mem,{0,0,8});
+		UpdateFatigue(d.m,d.b,6,dt,T0);
+		Check(d.m.jointFatigue[2]>d.m.jointFatigue[3]&&d.m.legFatigue[0]>d.m.legFatigue[1],"fatigue : articulation sollicitee plus faible",d.m.legFatigue[0]);
+		Check(LegCapacity(d.m,0)<LegCapacity(d.m,1),"fatigue : transfert vers la jambe moins sollicitee",LegCapacity(d.m,0));
+	}
+	// 44. integration de la logique adaptative de charge/pas dans le mannequin.
+	{
+		Dummy d;d.m.dying=true;d.m.legPower[0]=0.3f;
+		bool touched[kMaxBodies]={};const char* why="";
+		bool ok=BalanceHumanoid(d.m,d.b,6,1,0,0.f,dt,1.f,1000,touched,why);
+		V3 p={};for(int k=0;k<6;++k)p=p+Load3(d.body[k].mem,hk::kLinVelocity)*MassOf(d.body[k].mem);
+		Check(ok&&d.m.loadShare[1]>d.m.loadShare[0],"equilibre adaptatif : jambe saine porte davantage",d.m.loadShare[1]);
+		Check(Len(p)<1e-3f,"equilibre adaptatif : impulsion lineaire conservee",Len(p));
+		Dummy healthy;healthy.m.dying=true;healthy.m.death.motion=DeathMotion{};
+		bool stays=true;for(int i=0;i<120&&stays;++i) stays=healthy.Step(i*dt,dt,1.f,why);
+		Check(stays&&healthy.m.steps==0&&fabsf(healthy.Height()-10.f)<0.35f,"equilibre adaptatif : maintien symetrique sans pas",healthy.Height());
+	}
+
 	// Pour information (pas un test) : ce qu'il fait selon la force de la poussee, sur 5 secondes
 	printf("\nPoussee (x h0/T0)  ->  resultat sur 5 s\n");
 	for (float push : {0.1f, 0.2f, 0.4f, 0.6f, 0.9f, 1.3f, 1.8f})
