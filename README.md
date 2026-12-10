@@ -2,7 +2,16 @@
 
 Plugin xNVSE pour Fallout New Vegas : les PNJ **vivants** réagissent physiquement aux coups. Le mod est autonome : il remplace le mod Ragdolls (ne pas les activer ensemble). Conception : [docs/00-conception.md](docs/00-conception.md).
 
-État : version 0.18.0-alpha, **pas encore testée en jeu** (les calculs d'équilibre sont vérifiés hors du jeu par `test.cmd`). Les PNJ vivants restent ceux du jeu de base : tout se joue à leur mort, façon Euphoria, exagérée. Presque chaque mort (tir à la tête compris) commence par une **agonie debout** : ses jambes le portent en poussant sur le sol, il se retient, fait des pas pour se rattraper quand la balle ou son élan le déséquilibrent (point de capture), mouline des bras, regarde son tireur, porte la main à sa blessure, encaisse les balles suivantes (jambe touchée qui flanche, bras qui pend, dos qui plie). Il tombe quand il perd vraiment l'équilibre ou que ses forces sont parties, se protège en tombant, puis se tord au sol. Explosions, feu et courant ont leurs propres morts ; les créatures ont un modèle plus simple.
+État : version 0.19.0-alpha, **pas encore testée en jeu** (les calculs d'équilibre sont vérifiés hors du jeu par `test.cmd`). Les PNJ vivants restent ceux du jeu de base : tout se joue à leur mort, façon Euphoria, exagérée. Presque chaque mort (tir à la tête compris) commence par une **agonie debout** : ses jambes le portent en poussant sur le sol, il se retient, fait des pas pour se rattraper quand la balle ou son élan le déséquilibrent (point de capture), mouline des bras, regarde son tireur, porte la main à sa blessure, encaisse les balles suivantes (jambe touchée qui flanche, bras qui pend, dos qui plie). Il tombe quand il perd vraiment l'équilibre ou que ses forces sont parties, se protège en tombant, puis se tord au sol. Explosions, feu et courant ont leurs propres morts ; les créatures ont un modèle plus simple.
+
+## Nouveautés 0.19.0-alpha
+
+- Morts adaptatives **activées par défaut** : durée de maintien, affaiblissement, rythme des pas et réflexes de protection varient avec la zone touchée et la violence du choc. Le choix reste dans la plage MCM et l'équilibre réel peut céder plus tôt.
+- Capture de la pose au coup, avant transition et poussée ; attente de la confirmation de mort et d'un torse dynamique, avec repli sur le torse si l'os touché n'existe plus. Une pose dont le squelette ne correspond plus est abandonnée.
+- Une impulsion totale répartie sur les os voisins, conservation de l'élan uniquement pour sa part non déjà transmise par le jeu, et absence de prolongation de l'agonie sur un coup supplémentaire.
+- Les mains sont guidées dans la direction réelle de chute et leur cible est bornée à leur portée. Une jambe affaiblie n'est plus forcée à marcher avec une force minimale artificielle.
+
+Le réglage `[Death] bAdaptiveDeaths=1` est actif dès l'installation ; les fonctions natives expérimentales restent désactivées. Cette version ne nécessite aucun nouveau patch binaire ni hook. Les tests de transition sont sur un mannequin ; vérifier l'ordre des événements OnHit et le comportement dans FalloutNV.exe.
 
 ## Nouveautés 0.18.0-alpha
 
@@ -98,7 +107,7 @@ Ce qu'il faut regarder dans le journal : la colonne « anime(keyframed) » ou «
 
 ## Réglages
 
-**En jeu** : menu pause, *Mod Configuration*, page **NV Reactive Ragdoll** (10 pages, 115 options : tous les réglages du .ini). Il faut [The Mod Configuration Menu](https://www.nexusmods.com/newvegas/mods/42507) et [MCM Extender](https://www.nexusmods.com/newvegas/mods/93642) ; sans eux, le mod marche quand même, réglable par le fichier. Les changements s'appliquent à la fermeture du menu pause.
+**En jeu** : menu pause, *Mod Configuration*, page **NV Reactive Ragdoll** (10 pages, 116 options : tous les réglages du .ini). Il faut [The Mod Configuration Menu](https://www.nexusmods.com/newvegas/mods/42507) et [MCM Extender](https://www.nexusmods.com/newvegas/mods/93642) ; sans eux, le mod marche quand même, réglable par le fichier. Les changements s'appliquent à la fermeture du menu pause.
 
 **Fichier** : `Data\Config\NVReactiveRagdoll.ini` (c'est là que le menu écrit), relu à chaque chargement de partie et dès qu'il change. Un .ini à l'ancienne place (`NVSE\Plugins\`, version 0.1.0) est encore lu s'il n'y en a pas dans `Config\`. La section `[RagdollAnim]` écrit les réglages natifs du jeu qui pilotent le mélange animation / physique ; le journal affiche leurs valeurs avant et après.
 

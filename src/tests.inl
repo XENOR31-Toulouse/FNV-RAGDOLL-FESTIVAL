@@ -427,6 +427,39 @@ int main()
 		Check(fabsf(goal.x-0.5f)<1e-4f,"relever : appui proche sans depassement",goal.x);
 	}
 
+	// 28. variation des morts : le choc et la zone changent le comportement dans les bornes.
+	{
+		DeathMotion soft=ChooseDeathMotion(HitRegion::Torso,0.f,0.7f),hard=ChooseDeathMotion(HitRegion::Torso,1.f,0.7f);
+		DeathMotion leg=ChooseDeathMotion(HitRegion::Leg,0.f,0.7f);
+		Check(hard.timeBias<soft.timeBias&&hard.hold<soft.hold,"mort : choc violent raccourcit le maintien",hard.timeBias);
+		Check(leg.hold<soft.hold&&leg.tempo>soft.tempo,"mort : jambe touchee, appui plus fragile",leg.hold);
+		Check(ChooseDeathMotion(HitRegion::Head,1.f,0.f).timeBias>=0.f,"mort : borne basse",0.f);
+		V3 shoulder={0,1,1},chest={0,0,1};
+		V3 target=ProtectiveTarget(shoulder,chest,{1,0,0},{-2,0,-1},1.f);
+		Check(target.x<0.f&&target.z<shoulder.z&&Len(target-shoulder)<=1.f,"protection : direction de chute et portee",target.x);
+	}
+	// 29. transition : torse dynamique obligatoire, snapshot independant du squelette courant.
+	{
+		Dummy d;
+		Check(!DeathPhysicsReady(d.b,6,false),"mort : attendre confirmation du moteur",0.f);
+		At<UInt8>(d.body[1].mem,hk::kMotionType)=hk::kKeyframed;
+		Check(!DeathPhysicsReady(d.b,6,true),"mort : torse encore anime",0.f);
+		At<UInt8>(d.body[1].mem,hk::kMotionType)=hk::kBox;
+		Check(DeathPhysicsReady(d.b,6,true),"mort : ragdoll pret",1.f);
+		MuscleTask dest={}; d.m.hasPose=true; d.m.standingPose=true; d.m.poseCount=6; d.m.poseSignature=BodySignature(d.b,6);
+		Check(CopyCapturedPose(dest,d.m)&&dest.h0==d.m.h0&&dest.poseSignature==d.m.poseSignature,"mort : snapshot de pose conserve",dest.h0);
+	}
+	// 30. ne pas doubler l'elan deja transmis ; la somme des impulsions ne depend pas du nombre d'os.
+	{
+		Check(Len(MissingCarry({3,0,0},{3,0,0}))<1e-5f,"elan : deja transmis",0.f);
+		Check(fabsf(MissingCarry({3,0,0},{1,0,0}).x-2.f)<1e-5f,"elan : seulement la part manquante",2.f);
+		Dummy d; V3 impulse={12,0,0},p=BodyCenter(d.body[0].mem);
+		int done=PushBodyAndNeighbours(d.b,6,0,impulse,p);
+		V3 sum={};
+		for(int k=0;k<6;++k) sum=sum+Load3(d.body[k].mem,hk::kLinVelocity)*MassOf(d.body[k].mem);
+		Check(done>1&&Len(sum-impulse)<1e-4f,"impact : somme des impulsions conservee",sum.x);
+	}
+
 	// Pour information (pas un test) : ce qu'il fait selon la force de la poussee, sur 5 secondes
 	printf("\nPoussee (x h0/T0)  ->  resultat sur 5 s\n");
 	for (float push : {0.1f, 0.2f, 0.4f, 0.6f, 0.9f, 1.3f, 1.8f})

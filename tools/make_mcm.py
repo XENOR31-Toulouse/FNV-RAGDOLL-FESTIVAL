@@ -89,6 +89,7 @@ PAGES = [
         ("Death", "fPushMult", "Force du coup fatal", "Multiplicateur de la poussee d'un coup fatal.", "float", 0, 5, 0.1),
         ("Death", "fCarryVelocity", "Elan garde", "Part de la vitesse de course gardee en mourant.", "float", 0, 2, 0.05),
         ("Death", "fVanillaImpulseMult", "Poussee du jeu de base", "Poussee que le jeu donne lui-meme aux corps (1 = jeu de base).", "float", 0, 2, 0.05),
+        ("Death", "bAdaptiveDeaths", "Morts adaptatives", "Varie les reactions selon la zone touchee, le choc et la posture. Active par defaut.", B),
         ("Death", "bHeadshotLimp", "Tir a la tete : s'effondre net", "Desactive : agonie debout comme les autres morts, la tete ballotte.", B),
         ("Death", "bGrabWound", "Main sur la plaie", "En mourant, une main va sur la blessure (la tete pour un tir a la tete).", B),
         ("Death", "fGrabChance", "Chance : main sur la plaie", "0 = jamais, 1 = toujours.", *CHANCE),
