@@ -861,6 +861,53 @@ int main()
 		g_mockRay=nullptr;
 	}
 
+	// 60. PD implicite : gain eleve, framerate et amortissement pur.
+	{
+		float worst=0.f;
+		for(float step:{1.f/30.f,1.f/60.f,1.f/120.f,0.05f})
+		{
+			float x=0.f,v=0.f;
+			bool finite=true;
+			int count=int(2.f/step);
+			for(int k=0;k<count;++k)
+			{
+				v+=ImplicitPD({1.f-x,0,0},{v,0,0},4000.f,120.f,1.f,step).x;
+				x+=step*v;
+				finite&=std::isfinite(x)&&std::isfinite(v)&&fabsf(x)<1.2f;
+			}
+			worst=fmaxf(worst,fabsf(1.f-x));
+			Check(finite&&fabsf(1.f-x)<0.02f,"PD implicite : ressort raide stable",fabsf(1.f-x));
+		}
+		V3 damp=ImplicitPD({0,0,0},{5,0,0},0.f,300.f,1.f,0.05f);
+		Check(damp.x<0.f&&damp.x> -5.f,"PD implicite : amortissement sans inversion",damp.x);
+		Check(Len(ImplicitPD({1,0,0},{1,0,0},30.f,6.f,0.f,dt))==0.f,"PD implicite : force nulle",0.f);
+		Check(Len(ImplicitPD({1,0,0},{1,0,0},-1.f,6.f,1.f,dt))==0.f,"PD implicite : gain invalide",0.f);
+		V3 tiny=RotVec(AxisAngle({1,0,0},0.00001f));
+		Check(fabsf(tiny.x-0.00001f)<1e-7f,"rotation : precision des petits angles",tiny.x);
+	}
+
+	// 61. tete et cou : limite relative au tronc et rotation repartie.
+	{
+		V3 forward={0,1,0},spine={0,0,1};
+		V3 side=HeadAim(forward,spine,{1,0,0},1.f);
+		Check(side.z< -0.5f&&Len(side)<=0.85f,"tete : regard lateral borne",Len(side));
+		V3 back=HeadAim(forward,spine,{0,-1,0},1.f);
+		Check(Len(back)<1e-5f,"tete : pas de regard force derriere le dos",Len(back));
+		V3 tuck=HeadAim(forward,spine,forward-spine*0.28f,1.f);
+		Check(tuck.x< -0.2f&&Len(tuck)<0.38f,"tete : flexion de protection",tuck.x);
+		Check(Len(HeadAim(forward,spine,{1,0,0},0.f))==0.f,"tete : autorite nulle",0.f);
+		V3 rotated=HeadAim({0,0,1},{0,-1,0},{1,0,0},1.f);
+		Check(Len(rotated)>0.5f&&Len(rotated)<=0.85f,"tete : repere du tronc incline",Len(rotated));
+		Check(fabsf(HeadShare(2,2,1)+HeadShare(1,2,1)-1.f)<1e-6f&&HeadShare(2,2,-1)==1.f&&HeadShare(0,2,1)==0.f,
+			"tete : effort partage, aucun double comptage",1.f);
+		FakeBody f[3];Body b[3];
+		for(int i=0;i<3;++i) InitBody(f[i],{0,0,float(i)},2.f,2.f);
+		b[0]={"Bip01 Spine2",f[0].mem,-1};b[1]={"Bip01 Neck",f[1].mem,0};b[2]={"Bip01 Head",f[2].mem,1};
+		Check(NeckForHead(b,3,2,0)==1,"tete : cou dynamique reconnu",1.f);
+		At<UInt8>(f[1].mem,hk::kMotionType)=hk::kKeyframed;
+		Check(NeckForHead(b,3,2,0)==-1,"tete : cou anime exclu",0.f);
+	}
+
 	// Pour information (pas un test) : ce qu'il fait selon la force de la poussee, sur 5 secondes
 	printf("\nPoussee (x h0/T0)  ->  resultat sur 5 s\n");
 	for (float push : {0.1f, 0.2f, 0.4f, 0.6f, 0.9f, 1.3f, 1.8f})
