@@ -19,8 +19,8 @@
 
 namespace
 {
-	constexpr UInt32 kPluginVersion = 19;            // pour xNVSE : entier qui augmente a chaque version publiee
-	constexpr const char* kVersionName = "0.19.0-alpha"; // pour les joueurs : version du paquet
+	constexpr UInt32 kPluginVersion = 20;            // pour xNVSE : entier qui augmente a chaque version publiee
+	constexpr const char* kVersionName = "0.20.0-alpha"; // pour les joueurs : version du paquet
 	constexpr const char* kPluginName = "NVReactiveRagdoll";
 
 	PluginHandle g_handle = 0xFFFFFFFF;
@@ -924,6 +924,33 @@ namespace
 		}
 	};
 
+	// Etat des reactions au sol. Un timer seul ne suffit pas a prouver qu'un corps est pose.
+	struct FloorPhase
+	{
+		float quiet;
+		float started;
+		float previousVz;
+		bool sampled, entered;
+		bool Observe(float dt,float h,float g,float relativeHeight,float speed,float angular,float vz,bool support,bool requireSupport)
+		{
+			if(!(dt>0.f&&h>0.f&&g>0.f)||!std::isfinite(speed)||!std::isfinite(vz)||
+				!std::isfinite(relativeHeight)||!std::isfinite(angular)) { quiet=0.f; sampled=false; return false; }
+			float t0=sqrtf(h/g);
+			bool stableAcceleration=sampled&&fabsf(vz-previousVz)/dt<0.65f*g;
+			previousVz=vz; sampled=true;
+			bool low=relativeHeight<0.42f*h;
+			bool slow=speed<0.25f*h/t0&&angular<1.6f/t0;
+			bool candidate=low&&slow&&(support||(!requireSupport&&stableAcceleration));
+			quiet=candidate?fminf(0.35f,quiet+dt):0.f;
+			return quiet>=0.18f;
+		}
+	};
+	float CurlRadius(float rest,float curl) { return fmaxf(0.f,rest)*Unit(curl); }
+	bool ExtendFall(float age,float start,float configured)
+	{
+		return age-start<fminf(6.f,fmaxf(3.f,configured+1.5f));
+	}
+
 	struct MuscleTask
 	{
 		UInt32 refID;    // 0 = case libre
@@ -983,6 +1010,9 @@ namespace
 		int creatureFeetCount;
 		int creatureFeet[16]; // indices de squelette, seulement avec signature identique
 		float creatureHeight;
+		float bodyScale;
+		float armReach[2],legRest[2];
+		FloorPhase floor;
 	};
 	constexpr int kMaxMuscles = 24;
 	SInt32 KnockedState(void* actorRef); // plus bas
@@ -1058,12 +1088,48 @@ namespace
 		return good>=2&&m.creatureHeight>0.f;
 	}
 
+	// Les longueurs capturees sont anatomiques, independantes de la position verticale.
+	// Ne pas reduire a chaque image la longueur cible d'un membre replie.
+	void CaptureLimbLengths(MuscleTask& m,const Body* b,int n)
+	{
+		int pelvis=PelvisOf(b,n),chest=ChestOf(b,n);
+		if(chest<0) return;
+		V3 center=BodyCenter(b[chest].rb);
+		float extent=0.f;
+		for(int k=0;k<n;++k)
+		{
+			float d=Len(BodyCenter(b[k].rb)-center);
+			if(std::isfinite(d)&&d>extent) extent=d;
+		}
+		m.bodyScale=extent;
+		const char* arm[2][3]={{"Bip01 L UpperArm","Bip01 L Forearm","Bip01 L Hand"},{"Bip01 R UpperArm","Bip01 R Forearm","Bip01 R Hand"}};
+		const char* leg[2][2]={{"Bip01 L Calf","Bip01 L Foot"},{"Bip01 R Calf","Bip01 R Foot"}};
+		for(int s=0;s<2;++s)
+		{
+			int shoulder=FindBody(b,n,arm[s][0]),elbow=FindBody(b,n,arm[s][1]),hand=FindBody(b,n,arm[s][2]);
+			if(shoulder>=0&&hand>=0)
+			{
+				V3 p=BodyCenter(b[shoulder].rb),q=BodyCenter(b[hand].rb);
+				float reach=elbow>=0?Len(p-BodyCenter(b[elbow].rb))+Len(q-BodyCenter(b[elbow].rb)):1.25f*Len(q-p);
+				if(std::isfinite(reach)&&reach>0.f) m.armReach[s]=reach;
+			}
+			int knee=FindBody(b,n,leg[s][0]),foot=FindBody(b,n,leg[s][1]);
+			if(pelvis>=0&&knee>=0&&foot>=0)
+			{
+				float length=Len(BodyCenter(b[pelvis].rb)-BodyCenter(b[knee].rb))+Len(BodyCenter(b[knee].rb)-BodyCenter(b[foot].rb));
+				if(std::isfinite(length)&&length>0.f) m.legRest[s]=length;
+			}
+		}
+		if(m.legRest[0]>0.f&&m.legRest[1]>0.f) m.bodyScale=0.5f*(m.legRest[0]+m.legRest[1]);
+	}
+
 	// Photographie la pose du corps (celle que l'animation lui donnait au moment ou le ragdoll de mort demarre),
 	// et pour un humain debout les mesures de son equilibre. Renvoie false s'il n'est pas debout (assis, couche,
 	// deja a terre) : pas d'agonie debout.
 	bool CapturePoseFromBodies(MuscleTask& m,const Body* b,int n)
 	{
 		m.standingPose=false;
+		CaptureLimbLengths(m,b,n);
 		for (int k = 0; k < n; ++k)
 			m.pose[k] = b[k].parent >= 0 ? Mul(Tr(RotOf(b[b[k].parent].rb)), RotOf(b[k].rb)) : RotOf(b[k].rb);
 		m.poseCount = n;
@@ -1107,6 +1173,9 @@ namespace
 		dst.h0=src.h0; dst.groundZ=src.groundZ; dst.stanceWidth=src.stanceWidth;
 		dst.headFwd=src.headFwd; dst.chestForwardLocal=src.chestForwardLocal;
 		dst.creatureFeetCount=src.creatureFeetCount; dst.creatureHeight=src.creatureHeight;
+		dst.bodyScale=src.bodyScale;
+		memcpy(dst.armReach,src.armReach,sizeof(dst.armReach));
+		memcpy(dst.legRest,src.legRest,sizeof(dst.legRest));
 		memcpy(dst.creatureFeet,src.creatureFeet,sizeof(dst.creatureFeet));
 		return dst.standingPose;
 	}
@@ -2242,7 +2311,7 @@ namespace
 
 		// force. Chute : pleine puis decroissante. Mort, en trois temps : debout (stand / stumble) a pleine force,
 		// chute ou les muscles lachent, puis au sol (writhe) avec une force faible qui s'eteint.
-		float t = age / m.duration;
+		float t = age / fmaxf(0.001f,m.duration);
 		float standT = (m.dying || m.liveBalance) ? m.death.upTime : 0.f;
 		bool legs = (m.dying || m.liveBalance) && m.h0 > 0.f && humanoid; // humain mort debout : modele de jambes, chute mesuree
 
@@ -2258,8 +2327,41 @@ namespace
 			if (Len(v) > 0.15f * m.h0 / T0) m.fallDir = Norm(v);
 			else if (Len(lean) > 0.05f * m.h0) m.fallDir = Norm(lean);
 		}
-		// il est au sol (poitrine basse et presque immobile) : la chute est finie, il peut se tordre
-		if (m.dying && legs && m.fell && age - standT > 0.25f && age - standT < m.fallTime)
+		// Les morts adaptatives ne passent au sol que si la posture et la vitesse le permettent.
+		bool adaptiveFloor=m.dying&&m.death.writhe&&g_cfg.adaptiveDeaths&&!m.death.element&&!m.death.explosion;
+		bool floorActive=false;
+		if(adaptiveFloor&&age>=standT)
+		{
+			if(!(m.bodyScale>0.f)) CaptureLimbLengths(m,b,n);
+			float h=m.h0>0.f?m.h0:m.bodyScale;
+			V3 c=BodyCenter(b[chest].rb),v=Load3(b[chest].rb,hk::kLinVelocity);
+			float low=c.z;
+			for(int k=0;k<n;++k)
+			{
+				float z=BodyCenter(b[k].rb).z;
+				if(std::isfinite(z)&&z<low) low=z;
+			}
+			// Les contacts natifs ne sont lus que si le joueur active TerrainAware.
+			bool support=g_cfg.terrainAware&&(HasSupportContact(b,n,b[chest].rb)||(pelvis>=0&&HasSupportContact(b,n,b[pelvis].rb)));
+			floorActive=m.floor.Observe(dt,h,Len(GravityOf(b[chest].rb)),c.z-low,Len(v),
+				Len(Load3(b[chest].rb,hk::kAngVelocity)),v.z,support,g_cfg.terrainAware);
+			if(!m.floor.entered)
+			{
+				if(age-standT>=0.18f&&floorActive)
+				{
+					m.floor.entered=true; m.floor.started=age;
+					m.fallTime=age-standT; m.duration=age+g_cfg.writheTime;
+					if(g_cfg.verbose) Log("Agonie de %08X : au sol apres %.2f s",m.refID,age-standT);
+				}
+				else
+				{
+					if(!ExtendFall(age,standT,g_cfg.muscleDeathTime)) return false;
+					m.duration=standT+fminf(6.f,fmaxf(3.f,g_cfg.muscleDeathTime+1.5f))+g_cfg.writheTime;
+				}
+			}
+		}
+		// Mode historique : detection simple pour les profils non adaptatifs.
+		if (!adaptiveFloor&&m.dying && legs && m.fell && age - standT > 0.25f && age - standT < m.fallTime)
 		{
 			float T0 = sqrtf(m.h0 / Len(GravityOf(b[chest].rb)));
 			if (BodyCenter(b[chest].rb).z - m.groundZ < 0.4f * m.h0
@@ -2269,18 +2371,22 @@ namespace
 				m.duration = age + (m.death.writhe ? g_cfg.writheTime : 0.f);
 			}
 		}
-		float fallEnd = standT + m.fallTime;
-		bool writhing = m.dying && m.death.writhe && age >= fallEnd;
+		float fallEnd=standT+m.fallTime;
+		bool writhing=m.dying&&m.death.writhe&&(adaptiveFloor?(m.floor.entered&&floorActive):age>=fallEnd);
+		// Si le corps quitte de nouveau le sol, suspendre les gestes au sol, sans relancer leur duree.
+		bool airborneAfterFloor=adaptiveFloor&&m.floor.entered&&!floorActive;
 		float strength;
 		if (!m.dying) strength = t < 0.6f ? 1.f : (1.f - t) / 0.4f;
 		else if (age < standT) strength = 1.f;
+		else if (airborneAfterFloor) strength=0.f;
 		else if (!writhing)
 		{
 			float floor = m.death.writhe ? g_cfg.writheStrength : 0.f;
-			strength = 1.f - (1.f - floor) * (age - standT) / (fallEnd - standT > 0.f ? fallEnd - standT : 1.f);
+			strength=1.f-(1.f-floor)*Unit((age-standT)/fmaxf(0.001f,fallEnd-standT));
 		}
 		else strength = g_cfg.writheStrength * (1.f - (age - fallEnd) / (g_cfg.writheTime > 0.f ? g_cfg.writheTime : 1.f));
-		if (strength < 0.f) strength = 0.f;
+		strength=Unit(strength);
+		if(airborneAfterFloor) return true;
 		bool touched[kMaxBodies] = {};
 		int elem = m.death.element;
 		// projete par une explosion : tant qu'il vole vite, bras en moulinet et jambes qui pedalent
@@ -2444,15 +2550,23 @@ namespace
 				}
 			}
 		}
-		if (writhing && humanoid && pelvis >= 0)
+		if (writhing && humanoid && Dyn(b,pelvis))
 		{
 			V3 pel = BodyCenter(b[pelvis].rb);
-			for (const char* foot : {"Bip01 L Foot", "Bip01 R Foot"})
+			const char* feet[2]={"Bip01 L Foot","Bip01 R Foot"};
+			for(int s=0;s<2;++s)
 			{
-				int k = FindBody(b, n, foot);
+				int k=FindBody(b,n,feet[s]);
 				if (k < 0 || !hk::IsDynamic(At<UInt8>(b[k].rb, hk::kMotionType))) continue;
 				float curl=g_cfg.adaptiveDeaths?m.death.motion.floorCurl:0.6f;
-				V3 target=pel+(BodyCenter(b[k].rb)-pel)*curl;
+				V3 offset=BodyCenter(b[k].rb)-pel;
+				V3 target=pel+offset*curl;
+				if(g_cfg.adaptiveDeaths&&m.legRest[s]>0.f)
+				{
+					float radius=CurlRadius(m.legRest[s],curl);
+					if(Len(offset)<=radius) continue; // ne pas etendre une jambe deja repliee
+					target=pel+Norm(offset)*radius;
+				}
 				PullHand(b, k, pelvis, target, strength * g_cfg.writhePull, dt);
 				touched[k] = touched[pelvis] = true;
 			}
@@ -2546,7 +2660,8 @@ namespace
 			int shoulder = FindBody(b, n, sides[s][1]);
 			if (hand < 0 || shoulder < 0 || !hk::IsDynamic(At<UInt8>(b[hand].rb, hk::kMotionType))) continue;
 			V3 sh = BodyCenter(b[shoulder].rb);
-			if (m.reach <= 0.f) m.reach = Len(BodyCenter(b[hand].rb) - sh) * 1.6f; // centre du bras -> longueur
+			if(m.armReach[s]>0.f) m.reach=m.armReach[s];
+			else if(m.reach<=0.f) m.reach=Len(BodyCenter(b[hand].rb)-sh)*1.25f;
 			V3 target;
 			float pull = strength;
 			if (wound >= 0 && s == m.death.grabHand)
@@ -2680,6 +2795,7 @@ namespace
 		DeathStyle death;  // facon de mourir (Mort seulement)
 		bool activationAttempted;
 		bool hasSnapshot;
+		bool noImpact;
 		MuscleTask snapshot; // valeurs de pose seulement, jamais de pointeurs d'os
 	};
 	constexpr int kMaxPending = 16;
@@ -2726,7 +2842,7 @@ namespace
 	{
 		return confirmedDead&&n>0&&Dyn(b,ChestOf(b,n));
 	}
-	void QueuePush(void* target, const char* what, const char* bone, V3 J, V3 offset, V3 carry, const DeathStyle* death,const MuscleTask* snapshot=nullptr)
+	void QueuePush(void* target, const char* what, const char* bone, V3 J, V3 offset, V3 carry, const DeathStyle* death,const MuscleTask* snapshot=nullptr,bool noImpact=false)
 	{
 		PendingPush* slot = nullptr;
 		for (PendingPush& p : g_pending)
@@ -2752,6 +2868,7 @@ namespace
 		slot->death = death ? *death : DeathStyle{};
 		slot->activationAttempted=false;
 		slot->hasSnapshot=snapshot!=nullptr;
+		slot->noImpact=noImpact;
 		if(snapshot) slot->snapshot=*snapshot;
 	}
 
@@ -2777,6 +2894,7 @@ namespace
 			if (!death && !g_cfg.livingReactions) { p.refID=0; continue; }
 			if (feedback && (!g_cfg.nativeFeedback || waited>250 || KnockedState(p.ref)!=0)) { p.refID=0; continue; }
 			bool dead = IsDead(p.ref);
+			if(death&&p.noImpact&&waited<120) continue; // laisser OnHit fournir le profil exact
 			if (!death && dead) { p.refID = 0; continue; }
 			if(feedback && !p.activationAttempted)
 			{
@@ -2813,9 +2931,9 @@ namespace
 			if(fallback) i=ChestOf(b,n);
 			if(ready&&Dyn(b,i))
 			{
-				int carried=PreserveCarry(b,n,p.carry);
-				int pushed=PushBodyAndNeighbours(b,n,i,p.J,BodyCenter(b[i].rb)+(fallback?V3{0,0,0}:ToWorld(b[i].rb,p.offset)));
-				if(death&&pushed) MarkDeathImpulse(p.ref);
+				int carried=p.noImpact?0:PreserveCarry(b,n,p.carry);
+				int pushed=p.noImpact?0:PushBodyAndNeighbours(b,n,i,p.J,BodyCenter(b[i].rb)+(fallback?V3{0,0,0}:ToWorld(b[i].rb,p.offset)));
+				if(death&&(pushed||p.noImpact)) MarkDeathImpulse(p.ref);
 				if(!feedback) StartMuscles(p.ref,death,p.carry+Norm(p.J),&p.death,false,false,p.hasSnapshot?&p.snapshot:nullptr);
 				if (g_cfg.verbose)
 					Log("%s de %08X : poussee %.1f sur %s appliquee apres %lu ms, %d corps pousses, elan %.2f sur %d corps",
@@ -3274,6 +3392,33 @@ namespace
 		}
 	}
 
+	// xNVSE EventManager.cpp : OnDeath = HandleEvent(eventID, source, object).
+	// Si aucun OnHit exploitable n'a ete recu, activer les muscles sans inventer un choc.
+	void OnDeath(void* /*thisObj*/,void* parameters)
+	{
+		if(!g_cfg.enabled||!g_cfg.adaptiveDeaths||!g_cfg.muscles||!g_cfg.musclesOnDeath||!parameters) return;
+		__try
+		{
+			void* target=((void**)parameters)[0];
+			if(!IsActor(target)||(target==Player()&&!g_cfg.reactPlayer)) return;
+			if(At<UInt8>(target,form::kTypeID)==form::kType_Creature&&(!g_cfg.creatures||!g_cfg.creatureMuscles)) return;
+			if(DeathImpulseApplied(target)) return;
+			for(const MuscleTask& task:g_muscles) if(task.refID&&task.ref==target&&task.dying) return;
+			for(const PendingPush& p:g_pending) if(p.refID&&p.ref==target&&p.what&&!strcmp(p.what,"Mort")) return;
+			Body b[kMaxBodies]; int n=CollectBodies(target,b);
+			int chest=ChestOf(b,n);
+			DeathStyle ds={}; ds.motion=ChooseDeathMotion(HitRegion::Torso,0.5f,float(rand())/RAND_MAX);
+			ds.writhe=g_cfg.writhe&&Chance(g_cfg.writheChance);
+			MuscleTask pose={}; pose.ref=target; pose.refID=RefID(target);
+			if(n>0) CapturePoseFromBodies(pose,b,n);
+			// Pas de maintien debout invente pour une mort script, chute, etc.
+			const char* name=chest>=0?b[chest].name:"Bip01 Spine2";
+			QueuePush(target,"Mort",name,{0,0,0},{0,0,0},{0,0,0},&ds,n>0?&pose:nullptr,true);
+			if(g_cfg.verbose) Log("Mort de %08X : sans impact connu, muscles seuls",RefID(target));
+		}
+		__except(EXCEPTION_EXECUTE_HANDLER) { Log("ERREUR : OnDeath %08X",GetExceptionCode()); }
+	}
+
 	void OnHit(void* /*thisObj*/, void* parameters)
 	{
 		if (!g_cfg.enabled || !parameters) return;
@@ -3394,6 +3539,8 @@ namespace
 				Log("Ecoute de l'evenement OnHit : ok");
 			else
 				Log("ERREUR : impossible d'ecouter OnHit (xNVSE trop ancien ?)");
+			if(g_events&&g_events->SetNativeEventHandler("OnDeath",OnDeath)) Log("Ecoute OnDeath : ok");
+			else Log("OnDeath indisponible : reactions OnHit seules");
 			break;
 		case NVSEMessagingInterface::kMessage_DeferredInit:
 			Log("Reglages natifs [RagdollAnim] (avant -> apres) :");
