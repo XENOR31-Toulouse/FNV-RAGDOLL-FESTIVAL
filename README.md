@@ -2,7 +2,16 @@
 
 Plugin xNVSE pour Fallout New Vegas : les PNJ **vivants** réagissent physiquement aux coups. Le mod est autonome : il remplace le mod Ragdolls (ne pas les activer ensemble). Conception : [docs/00-conception.md](docs/00-conception.md).
 
-État : version 0.30.0-alpha, **pas encore testée en jeu** (les calculs d'équilibre sont vérifiés hors du jeu par `test.cmd`). Les PNJ vivants restent ceux du jeu de base : tout se joue à leur mort, façon Euphoria, exagérée. Presque chaque mort (tir à la tête compris) commence par une **agonie debout** : ses jambes le portent en poussant sur le sol, il se retient, fait des pas pour se rattraper quand la balle ou son élan le déséquilibrent (point de capture), mouline des bras, regarde son tireur, porte la main à sa blessure, encaisse les balles suivantes (jambe touchée qui flanche, bras qui pend, dos qui plie). Il tombe quand il perd vraiment l'équilibre ou que ses forces sont parties, se protège en tombant, puis se tord au sol. Explosions, feu et courant ont leurs propres morts ; les créatures ont un modèle plus simple.
+État : version 0.31.0-alpha, **pas encore testée en jeu** (les calculs d'équilibre sont vérifiés hors du jeu par `test.cmd`). Les PNJ vivants restent ceux du jeu de base : tout se joue à leur mort, façon Euphoria, exagérée. Presque chaque mort (tir à la tête compris) commence par une **agonie debout** : ses jambes le portent en poussant sur le sol, il se retient, fait des pas pour se rattraper quand la balle ou son élan le déséquilibrent (point de capture), mouline des bras, regarde son tireur, porte la main à sa blessure, encaisse les balles suivantes (jambe touchée qui flanche, bras qui pend, dos qui plie). Il tombe quand il perd vraiment l'équilibre ou que ses forces sont parties, se protège en tombant, puis se tord au sol. Explosions, feu et courant ont leurs propres morts ; les créatures ont un modèle plus simple.
+
+## Nouveautés 0.31.0-alpha
+
+- Portée des membres : après projection conservatrice des impulsions et avant le plafond global, deux passes réduisent les variations de vitesse radiales qui aggraveraient une extension au-delà de la portée capturée (marge de 5 %). La correction centrale conserve les quantités de mouvement linéaire et angulaire ; elle ne supprime pas l'élan externe initial. Ce garde-fou est réservé aux humanoïdes entièrement dynamiques dont la géométrie est connue, et ne remplace ni les contraintes natives, ni une véritable limite de flexion articulaire.
+- Les longueurs sont remises à zéro lors d'une nouvelle capture ; leur signature est vérifiée même quand aucune pose n'est utilisée. Les anciennes observations sont invalidées lors d'un changement de squelette.
+
+- Coordination des contrôleurs : la pose mémorisée réduit aussi son amortissement quand un bras protège le corps, atteint une blessure ou participe à l'équilibre, ou quand une jambe effectue un pas. La jambe porteuse et le tronc conservent leur autorité.
+
+Aucun nouvel offset ni hook. La géométrie se fonde sur les centres de masse, et non sur les pivots réels.
 
 ## Nouveautés 0.30.0-alpha
 

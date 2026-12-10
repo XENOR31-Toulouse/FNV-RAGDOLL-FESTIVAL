@@ -1114,6 +1114,61 @@ int main()
 			"feu : periode limitee, temps invalide refuse",0.f);
 	}
 
+	// 74. limites souples : ne retirer que les variations d'extension du plugin.
+	{
+		V3 a={},b={2,0,0};
+		Check(LimitExtension({0,0,0},{1.05f,0,0},{0,0,0},{0,0,0},2.f,4.f,1.f,dt,a,b)&&
+			fabsf(b.x-a.x)<1e-5f&&Len(a*2.f+b*4.f-V3{8,0,0})<1e-5f,
+			"portee : retire l'extension et conserve P",b.x-a.x);
+		a={};b={-2,0,0};
+		Check(!LimitExtension({0,0,0},{1.1f,0,0},{0,0,0},{3,0,0},2.f,4.f,1.f,dt,a,b)&&b.x==-2.f,
+			"portee : retour vers le corps laisse intact",b.x);
+		a={};b={0,2,0};
+		Check(!LimitExtension({0,0,0},{1.1f,0,0},{0,0,0},{3,0,0},2.f,4.f,1.f,dt,a,b)&&b.y==2.f,
+			"portee : mouvement tangent laisse intact",b.y);
+		a={};b={1,0,0};
+		Check(!LimitExtension({0,0,0},{0.5f,0,0},{0,0,0},{0,0,0},2.f,4.f,1.f,dt,a,b)&&b.x==1.f,
+			"portee : mouvement normal laisse intact",b.x);
+	}
+	// 75. projection + limites : ne pas annuler un elan initial externe.
+	{
+		FakeBody f[2];Body b[2];
+		InitBody(f[0],{0,0,0},2.f,2.f);InitBody(f[1],{1.1f,0,0},4.f,4.f);
+		b[0]={"root",f[0].mem,-1};b[1]={"end",f[1].mem,0};
+		AddLinVel(f[1].mem,{3,0,0});
+		InternalMotion batch={};bool touched[kMaxBodies]={};ReachPair pair={0,1,1.f};
+		bool ok=batch.Capture(b,2);
+		AddLinVel(f[0].mem,{-2,0,0});AddLinVel(f[1].mem,{1,0,0});
+		ok=ok&&batch.Project(b,nullptr,10.f,10.f,touched,&pair,1,dt);
+		Check(ok&&Len(Load3(f[0].mem,hk::kLinVelocity))<1e-5f&&Len(Load3(f[1].mem,hk::kLinVelocity)-V3{3,0,0})<1e-5f,
+			"portee : projection conserve elan externe",Load3(f[1].mem,hk::kLinVelocity).x);
+		Dummy d;CaptureLimbLengths(d.m,d.b,6);
+		ReachPair pairs[4];UInt32 signature=BodySignature(d.b,6);
+		Check(BuildReachPairs(d.m,d.b,6,signature,pairs)==2&&BuildReachPairs(d.m,d.b,6,signature^1u,pairs)==0,
+			"portee : mesures revalidees avec signature",2.f);
+		CaptureLimbLengths(d.m,d.b,0);
+		Check(d.m.geometrySignature==0&&d.m.legRest[0]==0.f,"portee : mesures perimees effacees",0.f);
+	}
+
+	// 76. coordination : la pose memorisee libere aussi son amortissement.
+	{
+		JointAuthority a=PoseAuthority(true,false,0.f,false,1.f,false,0.f);
+		Check(a.spring==1.f&&a.damping==1.f,"coordination : pose libre conservee",a.damping);
+		JointAuthority guard=PoseAuthority(true,false,1.f,false,1.f,false,0.f);
+		Check(guard.spring<0.21f&&guard.damping>0.f&&guard.damping<0.36f,
+			"coordination : bras protecteur, ressort et frein reduits",guard.damping);
+		JointAuthority wound=PoseAuthority(true,false,0.f,false,1.f,true,1.f);
+		Check(fabsf(wound.spring-0.35f)<1e-6f&&fabsf(wound.damping-0.5f)<1e-6f,
+			"coordination : geste vers blessure prioritaire",wound.damping);
+		JointAuthority step=PoseAuthority(false,true,0.f,true,0.2f,false,0.f);
+		Check(fabsf(step.spring-0.2f)<1e-6f&&step.damping<0.5f&&step.damping>0.3f,
+			"coordination : jambe qui fait un pas liberee",step.damping);
+		JointAuthority support=PoseAuthority(false,true,0.f,false,0.2f,false,0.f);
+		Check(support.spring==1.f&&support.damping==1.f,"coordination : jambe porteuse non affaiblie",support.damping);
+		JointAuthority torso=PoseAuthority(false,false,1.f,true,0.f,true,1.f);
+		Check(torso.spring==1.f&&torso.damping==1.f,"coordination : tronc distinct des membres",torso.damping);
+	}
+
 	// Pour information (pas un test) : ce qu'il fait selon la force de la poussee, sur 5 secondes
 	printf("\nPoussee (x h0/T0)  ->  resultat sur 5 s\n");
 	for (float push : {0.1f, 0.2f, 0.4f, 0.6f, 0.9f, 1.3f, 1.8f})
