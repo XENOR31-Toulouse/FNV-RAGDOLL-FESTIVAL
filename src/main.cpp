@@ -19,8 +19,8 @@
 
 namespace
 {
-	constexpr UInt32 kPluginVersion = 31;            // pour xNVSE : entier qui augmente a chaque version publiee
-	constexpr const char* kVersionName = "0.31.0-alpha"; // pour les joueurs : version du paquet
+	constexpr UInt32 kPluginVersion = 32;            // pour xNVSE : entier qui augmente a chaque version publiee
+	constexpr const char* kVersionName = "0.32.0-alpha"; // pour les joueurs : version du paquet
 	constexpr const char* kPluginName = "NVReactiveRagdoll";
 
 	PluginHandle g_handle = 0xFFFFFFFF;
@@ -1080,7 +1080,8 @@ namespace
 		V3 flail[2];     // feu : direction ou chaque main bat, changee toutes les fFlailTimer s
 		DWORD nextFlail;
 		int stepFoot;    // agonie : pied qui fait le pas en cours (0 gauche, 1 droit, -1 aucun)
-		DWORD stepEnd;   // fin du pas en cours
+		DWORD stepEnd;   // fin du pas en cours (mode historique)
+		DWORD stepStarted; // horloge de debut, difference modulo 2^32
 		V3 stepTarget;   // ou le pied va se poser
 		// pose debout photographiee a la mort : rotation de chaque os par rapport a son parent, vers laquelle ses
 		// muscles d'articulation le ramenent (methode de Skyrim Delirium : la pose animee du PNJ est tenue)
@@ -2313,6 +2314,35 @@ namespace
 		if(length>0.90f*h) d=d*(0.90f*h/length);
 		return other+d;
 	}
+	// Trajectoire de recuperation : vitesse de la cible nulle aux deux extremites,
+	// y compris pour le mouvement vertical et l'arc lateral. Pas de teleportation.
+	V3 AdaptiveStepTarget(V3 start,V3 target,V3 arc,float lift,float phase)
+	{
+		float u=Unit(phase),u2=u*u;
+		float ease=u2*u*(10.f+u*(-15.f+6.f*u));
+		float bump=16.f*u2*(1.f-u)*(1.f-u);
+		V3 goal=start+(target-start)*ease+arc*bump;
+		goal.z+=lift*bump;
+		return goal;
+	}
+	float AdaptiveStepElapsed(DWORD start,DWORD now)
+	{ return float(now-start)*0.001f; }
+	bool StepLandingReady(V3 position,V3 target,V3 relativeVelocity,float h,float t0)
+	{
+		if(!Finite(position)||!Finite(target)||!Finite(relativeVelocity)||
+			!std::isfinite(h)||!std::isfinite(t0)||!(h>0.f&&t0>0.f)) return false;
+		return Len(position-target)<=0.12f*h&&Len(relativeVelocity)<=0.40f*h/t0;
+	}
+	enum class StepState { Continue, Landed, Aborted };
+	StepState AdaptiveStepState(float elapsed,float duration,bool supported,bool arrived)
+	{
+		if(!std::isfinite(elapsed)||!std::isfinite(duration)||elapsed<0.f||!(duration>=0.05f&&duration<=2.f)||!supported)
+			return StepState::Aborted;
+		if(elapsed<duration) return StepState::Continue;
+		if(arrived) return StepState::Landed;
+		// Au plus 120 ms pour finir le geste, sans prolonger l'agonie.
+		return elapsed<duration+Clamp(0.25f*duration,0.04f,0.12f)?StepState::Continue:StepState::Aborted;
+	}
 	// Mise a jour une fois par image AVANT les efforts. Les articulations les plus
 	// sollicitees perdent de l'autorite plus vite ; ce n'est pas une simulation metabolique.
 	void UpdateFatigue(MuscleTask& m,const Body* b,int n,float dt,float t0,UInt32 signature=0)
@@ -2405,21 +2435,40 @@ namespace
 		// pieds d'appui : ceux qui ne font pas de pas et sont poses (sous le bassin, sans vitesse verticale)
 		V3 fp[2] = {BodyCenter(b[foot[0]].rb), BodyCenter(b[foot[1]].rb)};
 		V3 pel = BodyCenter(b[pelvis].rb);
-		if(m.stepFoot>=0&&now>=m.stepEnd) {m.stepFoot=-1;m.lastStepEnd=now;m.stepAnchor={};}
+		bool adaptive=m.dying&&g_cfg.adaptiveDeaths;
+		if(!adaptive&&m.stepFoot>=0&&now>=m.stepEnd) {m.stepFoot=-1;m.lastStepEnd=now;m.stepAnchor={};}
+		float stepElapsed=adaptive&&m.stepFoot>=0?AdaptiveStepElapsed(m.stepStarted,now):0.f;
+		bool checkLanding=adaptive&&m.stepFoot>=0&&stepElapsed>=m.stepDur;
 		FloorSample floors[2]={};
 		bool grounded[2];
 		int ng = 0;
 		float base = 0.f, powerSum = 0.f;
-		bool adaptive=m.dying&&g_cfg.adaptiveDeaths;
 		float capacity[2]={adaptive?LegCapacity(m,0):m.legPower[0],adaptive?LegCapacity(m,1):m.legPower[1]};
 		V3 mid = {0, 0, 0};
 		for (int s = 0; s < 2; ++s)
 		{
 			float vz=Load3(b[foot[s]].rb,hk::kLinVelocity).z;
-			grounded[s]=s!=m.stepFoot&&pel.z-fp[s].z>0.3f*h0;
+			grounded[s]=(s!=m.stepFoot||checkLanding)&&pel.z-fp[s].z>0.3f*h0;
 			if(grounded[s]&&g_cfg.terrainAware)
 				grounded[s]=ReadFloorSupport(b,n,b[foot[s]].rb,h0,floors[s]);
 			grounded[s]=grounded[s]&&fabsf(vz-floors[s].velocity.z)<0.8f*h0/T0;
+		}
+		if(adaptive&&m.stepFoot>=0)
+		{
+			int f=m.stepFoot,other=1-f;
+			bool supported=grounded[other]&&capacity[other]>=0.16f&&capacity[f]>=0.12f&&vital>0.15f
+				&&ResolveStepAnchor(m.stepAnchor,floors[other].surface,h0,m.stepStart,m.stepTarget);
+			bool arrived=checkLanding&&grounded[f]&&StepLandingReady(fp[f],m.stepTarget,
+				Load3(b[foot[f]].rb,hk::kLinVelocity)-floors[f].velocity,h0,T0);
+			StepState state=AdaptiveStepState(stepElapsed,m.stepDur,supported,arrived);
+			// Ne compter le pied mobile comme appui que si le geste se termine avec succes.
+			// En cas d'abandon, le prochain echantillon reevaluera sa situation.
+			grounded[f]=state==StepState::Landed;
+			if(state!=StepState::Continue)
+			{m.stepFoot=-1;m.stepAnchor={};m.lastStepEnd=now;}
+		}
+		for (int s = 0; s < 2; ++s)
+		{
 			m.balanceGrounded[s]=grounded[s];
 			if (!grounded[s]) continue;
 			++ng;
@@ -2430,7 +2479,7 @@ namespace
 		if(adaptive) LoadDistribution(com,fp,grounded,capacity,dt,T0,m.loadShare);
 		V3 surfaceV=SupportVelocity(floors,grounded,adaptive&&m.loadShare[0]+m.loadShare[1]>0.5f?m.loadShare:nullptr);
 		V3 relativeCOM=comV-surfaceV;
-		if(m.stepFoot>=0&&m.stepAnchor.surface)
+		if(!adaptive&&m.stepFoot>=0&&m.stepAnchor.surface)
 		{
 			int s=1-m.stepFoot;
 			if(!grounded[s]||!ResolveStepAnchor(m.stepAnchor,floors[s].surface,h0,m.stepStart,m.stepTarget))
@@ -2566,6 +2615,7 @@ namespace
 					float tempo=adaptive?m.death.motion.tempo:1.f;
 					if(adaptive) tempo*=Clamp(0.78f+0.35f*(1.f-capacity[f])+0.15f*(1.f-m.imbalance),0.7f,1.3f);
 					m.stepDur=Clamp(g_cfg.stepTime*T0*tempo,0.05f,2.f);
+					m.stepStarted=now;
 					m.stepEnd = now + (DWORD)(m.stepDur * 1000.f);
 					++m.steps;
 				}
@@ -2574,12 +2624,17 @@ namespace
 		if (m.stepFoot >= 0)
 		{
 			int f = m.stepFoot;
-			float phase = Clamp(1.f - (float)(m.stepEnd - now) / (m.stepDur * 1000.f), 0.f, 1.f);
-			float ease = phase * phase * (3.f - 2.f * phase);
-			V3 want = m.stepStart + (m.stepTarget - m.stepStart) * ease;
-			float arc=sinf(3.14159f*phase);
-			want=want+m.stepArc*arc;
-			want.z+=m.adaptiveLift*arc; // le pied se leve puis se pose
+			float phase=adaptive?Unit(AdaptiveStepElapsed(m.stepStarted,now)/m.stepDur):
+				Clamp(1.f - (float)(m.stepEnd - now) / (m.stepDur * 1000.f), 0.f, 1.f);
+			V3 want;
+			if(adaptive) want=AdaptiveStepTarget(m.stepStart,m.stepTarget,m.stepArc,m.adaptiveLift,phase);
+			else
+			{
+				float ease = phase * phase * (3.f - 2.f * phase);
+				float arc=sinf(3.14159f*phase);
+				want=m.stepStart+(m.stepTarget-m.stepStart)*ease+m.stepArc*arc;
+				want.z+=m.adaptiveLift*arc;
+			}
 			float w = 6.f / m.stepDur;                              // le pied suit sa trajectoire en une fraction du pas
 			PullBody(b,foot[f],pelvis,want,w*w,2.f*w,2.f*h0/m.stepDur,Clamp(capacity[f]*vital,0.f,1.f),dt);
 			touched[foot[f]] = touched[pelvis] = true;

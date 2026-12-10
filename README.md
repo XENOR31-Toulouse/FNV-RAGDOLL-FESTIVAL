@@ -2,7 +2,14 @@
 
 Plugin xNVSE pour Fallout New Vegas : les PNJ **vivants** réagissent physiquement aux coups. Le mod est autonome : il remplace le mod Ragdolls (ne pas les activer ensemble). Conception : [docs/00-conception.md](docs/00-conception.md).
 
-État : version 0.31.0-alpha, **pas encore testée en jeu** (les calculs d'équilibre sont vérifiés hors du jeu par `test.cmd`). Les PNJ vivants restent ceux du jeu de base : tout se joue à leur mort, façon Euphoria, exagérée. Presque chaque mort (tir à la tête compris) commence par une **agonie debout** : ses jambes le portent en poussant sur le sol, il se retient, fait des pas pour se rattraper quand la balle ou son élan le déséquilibrent (point de capture), mouline des bras, regarde son tireur, porte la main à sa blessure, encaisse les balles suivantes (jambe touchée qui flanche, bras qui pend, dos qui plie). Il tombe quand il perd vraiment l'équilibre ou que ses forces sont parties, se protège en tombant, puis se tord au sol. Explosions, feu et courant ont leurs propres morts ; les créatures ont un modèle plus simple.
+État : version 0.32.0-alpha, **pas encore testée en jeu** (les calculs d'équilibre sont vérifiés hors du jeu par `test.cmd`). Les PNJ vivants restent ceux du jeu de base : tout se joue à leur mort, façon Euphoria, exagérée. Presque chaque mort (tir à la tête compris) commence par une **agonie debout** : ses jambes le portent en poussant sur le sol, il se retient, fait des pas pour se rattraper quand la balle ou son élan le déséquilibrent (point de capture), mouline des bras, regarde son tireur, porte la main à sa blessure, encaisse les balles suivantes (jambe touchée qui flanche, bras qui pend, dos qui plie). Il tombe quand il perd vraiment l'équilibre ou que ses forces sont parties, se protège en tombant, puis se tord au sol. Explosions, feu et courant ont leurs propres morts ; les créatures ont un modèle plus simple.
+
+## Nouveautés 0.32.0-alpha
+
+- Pas de rattrapage adaptatifs : interpolation quintique du déplacement et arche lissée à vitesse nulle aux extrémités, pour limiter les changements brusques de cible des pieds.
+- Après la durée nominale, le contrôleur vérifie la proximité de la cible et la vitesse relative du pied. Il autorise au plus 120 ms supplémentaires pour terminer le geste, sans rallonger la réaction. Un pied en cours de pose n'est pas compté comme appui.
+- Un pas est abandonné si la jambe porteuse perd son appui estimé ou devient trop faible, ou si l'ancre mobile devient invalide. En mode TerrainAware, la pose requiert toujours une observation native d'appui. Par défaut, elle reste une estimation cinématique, pas une preuve de contact.
+- Chronométrage adaptatif robuste au rebouclage de l'horloge de réaction. Aucun nouvel offset, hook ou réglage MCM. Le mode historique conserve son comportement.
 
 ## Nouveautés 0.31.0-alpha
 

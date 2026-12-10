@@ -1169,6 +1169,64 @@ int main()
 		Check(torso.spring==1.f&&torso.damping==1.f,"coordination : tronc distinct des membres",torso.damping);
 	}
 
+	// 77. trajectoire du pas : continuite des vitesses aux deux extremites.
+	{
+		V3 start={-1,0,0},target={2,4,0.5f},arc={0.4f,0,0};
+		float lift=1.5f;
+		V3 a=AdaptiveStepTarget(start,target,arc,lift,0.f),b=AdaptiveStepTarget(start,target,arc,lift,1.f);
+		Check(Len(a-start)<1e-6f&&Len(b-target)<1e-6f,"pas : extremites exactes",Len(b-target));
+		V3 mid=AdaptiveStepTarget(start,target,arc,lift,0.5f);
+		Check(Len(mid-((start+target)*0.5f+arc+V3{0,0,lift}))<1e-6f,"pas : hauteur et arc au milieu",mid.z);
+		float du=0.001f;
+		V3 v0=(AdaptiveStepTarget(start,target,arc,lift,du)-a)*(1.f/du);
+		V3 v1=(b-AdaptiveStepTarget(start,target,arc,lift,1.f-du))*(1.f/du);
+		Check(Len(v0)<0.04f&&Len(v1)<0.04f,"pas : depart et arrivee sans saut de vitesse",fmaxf(Len(v0),Len(v1)));
+		Check(Len(AdaptiveStepTarget(start,target,arc,lift,-0.5f)-a)<1e-6f&&
+			Len(AdaptiveStepTarget(start,target,arc,lift,1.5f)-b)<1e-6f,"pas : trajectoire bornee au terme",0.f);
+	}
+	// 78. fin du pas : arrivee estimee, delai borne et perte d'appui.
+	{
+		Check(fabsf(AdaptiveStepElapsed(0xFFFFFFF0u,0x00000010u)-0.032f)<1e-6f,
+			"pas : horloge robuste au retour a zero",0.032f);
+		Check(AdaptiveStepState(0.2f,0.4f,true,true)==StepState::Continue,"pas : pas de fin prematuree",0.f);
+		Check(AdaptiveStepState(0.4f,0.4f,true,true)==StepState::Landed,"pas : arrivee valide",0.f);
+		Check(AdaptiveStepState(0.45f,0.4f,true,false)==StepState::Continue,"pas : courte phase de pose",0.f);
+		Check(AdaptiveStepState(0.51f,0.4f,true,false)==StepState::Aborted&&
+			AdaptiveStepState(1.13f,1.f,true,false)==StepState::Aborted,"pas : prolongation limitee",0.f);
+		Check(AdaptiveStepState(0.2f,0.4f,false,false)==StepState::Aborted&&
+			AdaptiveStepState(0.2f,0.f,true,false)==StepState::Aborted,"pas : perte appui ou duree invalide",0.f);
+		Check(StepLandingReady({0,0,0},{0.5f,0,0},{0,0,1},10.f,1.f)&&
+			!StepLandingReady({0,0,0},{2,0,0},{0,0,0},10.f,1.f)&&
+			!StepLandingReady({0,0,0},{0,0,0},{5,0,0},10.f,1.f),
+			"pas : proximite et vitesse relative requises",0.f);
+	}
+	// 79. integrer le changement d'etat dans le vrai controleur sur mannequin.
+	{
+		auto prep=[](Dummy& d,V3 target)
+		{
+			d.m.dying=true;d.m.stepFoot=0;d.m.stepStarted=1000;d.m.stepDur=0.4f;
+			d.m.stepEnd=1400;d.m.stepStart=BodyCenter(d.body[4].mem);d.m.stepTarget=target;
+			d.m.adaptiveLift=1.f;
+		};
+		auto run=[](Dummy& d,DWORD now)
+		{
+			bool touched[kMaxBodies]={};const char* why="";
+			return BalanceHumanoid(d.m,d.b,6,1,0,0.1f,1.f/60.f,1.f,now,touched,why);
+		};
+		Dummy a;prep(a,BodyCenter(a.body[4].mem));
+		Check(run(a,1401)&&a.m.stepFoot==-1&&a.m.balanceGrounded[0]&&a.m.balanceGrounded[1],
+			"pas controleur : pose confirme l'appui dans la meme image",0.f);
+		Dummy b;prep(b,BodyCenter(b.body[4].mem)+V3{0,3,0});
+		Check(run(b,1440)&&b.m.stepFoot==0&&!b.m.balanceGrounded[0]&&b.m.balanceGrounded[1],
+			"pas controleur : pas d'appui fictif pendant la pose",0.f);
+		Dummy c;prep(c,BodyCenter(c.body[4].mem)+V3{0,3,0});
+		Check(run(c,1510)&&c.m.stepFoot==-1&&!c.m.balanceGrounded[0]&&c.m.balanceGrounded[1],
+			"pas controleur : abandon sans appui fictif",0.f);
+		Dummy d;prep(d,BodyCenter(d.body[4].mem)+V3{0,3,0});d.m.legPower[1]=0.f;
+		Check(run(d,1200)&&d.m.stepFoot==-1&&!d.m.balanceGrounded[0],
+			"pas controleur : abandon si la jambe porteuse lache",0.f);
+	}
+
 	// Pour information (pas un test) : ce qu'il fait selon la force de la poussee, sur 5 secondes
 	printf("\nPoussee (x h0/T0)  ->  resultat sur 5 s\n");
 	for (float push : {0.1f, 0.2f, 0.4f, 0.6f, 0.9f, 1.3f, 1.8f})
