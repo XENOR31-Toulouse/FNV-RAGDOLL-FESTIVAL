@@ -19,8 +19,8 @@
 
 namespace
 {
-	constexpr UInt32 kPluginVersion = 28;            // pour xNVSE : entier qui augmente a chaque version publiee
-	constexpr const char* kVersionName = "0.28.0-alpha"; // pour les joueurs : version du paquet
+	constexpr UInt32 kPluginVersion = 29;            // pour xNVSE : entier qui augmente a chaque version publiee
+	constexpr const char* kVersionName = "0.29.0-alpha"; // pour les joueurs : version du paquet
 	constexpr const char* kPluginName = "NVReactiveRagdoll";
 
 	PluginHandle g_handle = 0xFFFFFFFF;
@@ -1134,11 +1134,15 @@ namespace
 		bool predictedImpactValid;
 		V3 headDriveLocal;
 		StepAnchor stepAnchor;
+		bool observedKnockdown,needsKnockdown;
+		UInt32 taskSerial;
+		float recoveryStable;
 	};
 	constexpr int kMaxMuscles = 24;
 	SInt32 KnockedState(void* actorRef); // plus bas
 	bool IsHighProcess(void* actorRef);
 	MuscleTask g_muscles[kMaxMuscles] = {};
+	UInt32 g_nextTaskSerial=0;
 
 	void ClearMuscles() { memset(g_muscles, 0, sizeof(g_muscles)); }
 
@@ -1389,9 +1393,33 @@ namespace
 		if(active<limit&&empty) return empty;
 		return dying&&active==limit?living:nullptr;
 	}
+	// Le moteur reste proprietaire du retour a l'animation. Ne jamais continuer
+	// un ancien controleur de chute lorsque knockedState est revenu a zero.
+	enum class LiveGate { Stop, Wait, Drive };
+	LiveGate LivingGate(MuscleTask& m,SInt32 knocked)
+	{
+		if(knocked<0||knocked>=3) return LiveGate::Stop;
+		if(m.nativeTask) return knocked==0?LiveGate::Drive:LiveGate::Stop;
+		if(knocked==1||knocked==2)
+		{
+			m.observedKnockdown=true;
+			m.liveBalance=false;m.death.upTime=0.f;m.stepFoot=-1;m.stepAnchor={};
+			return LiveGate::Drive;
+		}
+		if(m.observedKnockdown) return LiveGate::Stop;
+		return m.needsKnockdown?LiveGate::Wait:LiveGate::Drive;
+	}
+	float LivingEnvelope(float age,float duration)
+	{
+		if(!std::isfinite(age)||!std::isfinite(duration)||age<0.f||!(duration>0.f)||age>=duration) return 0.f;
+		float ramp=Unit(age/fminf(0.10f,0.25f*duration));
+		float release=Unit((duration-age)/fminf(0.30f,0.40f*duration));
+		float u=fminf(ramp,release);
+		return u*u*(3.f-2.f*u);
+	}
 	MuscleTask* StartMuscles(void* target, bool dying, V3 fallDir, const DeathStyle* death, bool waitDynamic = false, bool forRecovery = false,const MuscleTask* prePose=nullptr)
 	{
-		if (!g_cfg.muscles || (dying ? !g_cfg.musclesOnDeath : !g_cfg.musclesOnKnockdown)) return nullptr;
+		if(!g_cfg.muscles||(dying?!g_cfg.musclesOnDeath:!g_cfg.musclesOnKnockdown)||(!dying&&!g_cfg.livingReactions)) return nullptr;
 		if (At<UInt8>(target, form::kTypeID) == form::kType_Creature && !g_cfg.creatureMuscles) return nullptr;
 		MuscleTask* slot=SelectMuscleSlot(g_muscles,kMaxMuscles,g_cfg.maxActiveRagdolls,RefID(target),target,dying,forRecovery,ReactionNow());
 		if(!slot) return nullptr; // au plafond, les morts suivantes restent en ragdoll natif
@@ -1399,7 +1427,7 @@ namespace
 		DeathStyle ds = death ? *death : DeathStyle{};
 		if (!dying)
 		{
-			ds.balance = !forRecovery && g_cfg.livingBalance && g_cfg.livingReactions && !ds.explosion && !ds.element;
+			ds.balance=!forRecovery&&KnockedState(target)==0&&g_cfg.livingBalance&&g_cfg.livingReactions&&!ds.explosion&&!ds.element;
 			ds.upTime = ds.balance ? 0.65f : 0.f;
 			ds.writhe = ds.grab = ds.limp = ds.headWound = false;
 		}
@@ -1414,15 +1442,19 @@ namespace
 		if (ds.element == kElem_Shock && g_cfg.shockTime > duration) duration = g_cfg.shockTime;
 		if (ds.explosion && g_cfg.flyTime + 0.5f > duration) duration = g_cfg.flyTime + 0.5f;
 		*slot = {RefID(target), target, ReactionNow(), ReactionNow(), duration, dying, Norm(fallDir), 0.f, ds};
-		slot->stepFoot = -1;
-		slot->hasPose = false;
+		slot->stepFoot=-1;
+		if(++g_nextTaskSerial==0) ++g_nextTaskSerial;
+		slot->taskSerial=g_nextTaskSerial;
+		slot->observedKnockdown=!dying&&KnockedState(target)>0;
+		slot->needsKnockdown=!dying&&(forRecovery||slot->observedKnockdown);
+		slot->hasPose=false;
 		slot->fallTime = g_cfg.muscleDeathTime;
 		for (int s = 0; s < 2; ++s)
 		{
 			slot->legPower[s] = ds.hitLeg == s + 1 ? g_cfg.woundedLimb : 1.f;
 			slot->armPower[s] = ds.hitArm == s + 1 ? g_cfg.woundedLimb : 1.f;
 		}
-		bool wantPose = ds.balance || (dying&&g_cfg.pose&&!ds.limp&&!ds.explosion&&!ds.element) || (!dying && (waitDynamic || g_cfg.recoveryAssist));
+		bool wantPose=ds.balance||(dying&&g_cfg.pose&&!ds.limp&&!ds.explosion&&!ds.element)||(!dying&&(waitDynamic||prePose||g_cfg.recoveryAssist));
 		bool poseOk=wantPose&&(prePose?CopyCapturedPose(*slot,*prePose):CapturePose(*slot));
 		if (ds.balance && (!poseOk || (!dying && slot->h0 <= 0.f)))
 		{
@@ -1432,7 +1464,7 @@ namespace
 			slot->death.balance = ds.balance = false;
 		}
 		slot->liveBalance = !dying && slot->death.balance;
-		slot->livePose = !dying && poseOk && waitDynamic && !forRecovery;
+		slot->livePose=!dying&&poseOk&&(waitDynamic||prePose)&&!forRecovery;
 		slot->recovery = !dying && poseOk && slot->h0 > 0.f && g_cfg.recoveryAssist;
 		slot->awaitDynamic = !dying && waitDynamic;
 		if (slot->recovery && slot->duration < 2.5f) slot->duration = 2.5f;
@@ -2531,10 +2563,19 @@ namespace
 	{
 		if (!(h0>0.f && t0>0.f) || !std::isfinite(height) || !std::isfinite(tilt) || !std::isfinite(speed))
 			return RecoveryStage::Wait;
-		if (height>0.72f*h0 && tilt>0.65f) return RecoveryStage::Handoff;
-		if (speed>0.65f*h0/t0) return RecoveryStage::Wait;
+		if(speed>0.65f*h0/t0) return RecoveryStage::Wait;
+		if(height>0.72f*h0&&tilt>0.65f) return supported?RecoveryStage::Handoff:RecoveryStage::Wait;
 		if (faceUp && height<0.45f*h0) return RecoveryStage::Tuck;
 		return supported ? RecoveryStage::Raise : RecoveryStage::Brace;
+	}
+	// Attendre une courte periode d'appui stable avant de charger le membre.
+	RecoveryStage GateRecovery(RecoveryStage desired,bool supported,float dt,float& stable)
+	{
+		if(!supported||desired==RecoveryStage::Wait||!std::isfinite(dt)||dt<=0.f||dt>0.05f)
+		{stable=0.f;return desired==RecoveryStage::Raise||desired==RecoveryStage::Handoff?RecoveryStage::Wait:desired;}
+		stable=fminf(0.20f,stable+dt);
+		if(stable<0.10f&&(desired==RecoveryStage::Raise||desired==RecoveryStage::Handoff)) return RecoveryStage::Wait;
+		return desired;
 	}
 	V3 RecoveryGoal(V3 current,V3 support,float ground,float h,float heightFraction)
 	{
@@ -2549,8 +2590,8 @@ namespace
 		if (!Dyn(b,chest) || !Dyn(b,pelvis) || m.h0<=0.f) return false;
 		float g=Len(GravityOf(b[chest].rb)),h=m.h0,t0=sqrtf(h/g);
 		V3 p=BodyCenter(b[pelvis].rb),c=BodyCenter(b[chest].rb);
-		float ground;
-		if (!ProbeSurface(b,n,b[pelvis].rb,p,h,ground)) return false;
+		if(!Finite(p)||!Finite(c)||!std::isfinite(t0)||!(t0>0.f)) {m.recoveryStable=0.f;return false;}
+		float ground=0.f;V3 supportV={};int contacts=0;
 		const char* feet[2]={"Bip01 L Foot","Bip01 R Foot"};
 		const char* hands[2]={"Bip01 L Hand","Bip01 R Hand"};
 		const char* shoulders[2]={"Bip01 L UpperArm","Bip01 R UpperArm"};
@@ -2559,14 +2600,26 @@ namespace
 		for(int s=0;s<2;++s)
 		{
 			fs[s]=FindBody(b,n,feet[s]); hs[s]=FindBody(b,n,hands[s]); sh[s]=FindBody(b,n,shoulders[s]);
-			footOn[s]=Dyn(b,fs[s])&&FootHasFloor(b,n,b[fs[s]].rb,h);
-			handOn[s]=Dyn(b,hs[s])&&FootHasFloor(b,n,b[hs[s]].rb,h);
-			if(footOn[s]&&(support<0||m.legPower[s]>m.legPower[1-s])) support=fs[s];
-			if(handOn[s]&&(handSupport<0||m.armPower[s]>m.armPower[1-s])) handSupport=hs[s];
+			FloorSample footFloor={},handFloor={};
+			footOn[s]=Dyn(b,fs[s])&&ReadFloorSupport(b,n,b[fs[s]].rb,h,footFloor);
+			handOn[s]=Dyn(b,hs[s])&&ReadFloorSupport(b,n,b[hs[s]].rb,h,handFloor);
+			if(footOn[s]&&m.legPower[s]>0.20f)
+			{
+				if(support<0||m.legPower[s]>m.legPower[1-s]) support=fs[s];
+				ground+=footFloor.point.z;supportV=supportV+footFloor.velocity;++contacts;
+			}
+			if(handOn[s]&&m.armPower[s]>0.20f)
+			{
+				if(handSupport<0||m.armPower[s]>m.armPower[1-s]) handSupport=hs[s];
+				ground+=handFloor.point.z;supportV=supportV+handFloor.velocity;++contacts;
+			}
 		}
+		if(contacts) {ground/=contacts;supportV=supportV*(1.f/contacts);}
+		else if(!ProbeSurface(b,n,b[pelvis].rb,p,h,ground)) {m.recoveryStable=0.f;return false;}
 		V3 spine=Norm(c-p),forward=Norm(ToWorld(b[chest].rb,m.chestForwardLocal));
-		RecoveryStage stage=ChooseRecovery(p.z-ground,spine.z,Len(Load3(b[chest].rb,hk::kLinVelocity)),h,t0,support>=0||handSupport>=0,forward.z>0.45f);
-		if(stage==RecoveryStage::Handoff) { m.duration=0.f; return false; }
+		RecoveryStage desired=ChooseRecovery(p.z-ground,spine.z,Len(Load3(b[chest].rb,hk::kLinVelocity)-supportV),h,t0,contacts>0,forward.z>0.45f);
+		RecoveryStage stage=GateRecovery(desired,contacts>0,dt,m.recoveryStable);
+		if(stage==RecoveryStage::Handoff) {m.duration=0.f;return false;}
 		if(stage==RecoveryStage::Wait) return false;
 		if(m.recoveryStage!=int(stage))
 		{
@@ -2580,7 +2633,7 @@ namespace
 		if (Len(horizontal)<0.1f) horizontal={0,1,0};
 		horizontal=Norm(horizontal);
 		V3 side=Cross(horizontal,V3{0,0,1});
-		float fade=1.f-Clamp(float(now-m.recoveryStart)/1100.f,0.f,1.f);
+		float fade=(1.f-Clamp(float(now-m.recoveryStart)/1100.f,0.f,1.f))*LivingEnvelope((now-m.start)/1000.f,m.duration);
 		for(int s=0;s<2;++s)
 		{
 			float sign=s?1.f:-1.f;
@@ -2590,8 +2643,11 @@ namespace
 				if(ProbeSurface(b,n,b[fs[s]].rb,goal,h,z))
 				{
 					goal.z=z+0.07f*h;
-					PullBody(b,fs[s],pelvis,goal,35.f,10.f,0.8f*h/t0,fade*0.6f*m.legPower[s],dt);
-					touched[fs[s]]=touched[pelvis]=true;
+					if(m.legRest[s]<=0.f||Len(goal-p)<=0.97f*m.legRest[s])
+					{
+						PullBody(b,fs[s],pelvis,goal,35.f,10.f,0.8f*h/t0,fade*0.6f*m.legPower[s],dt);
+						touched[fs[s]]=touched[pelvis]=true;
+					}
 				}
 			}
 			if (Dyn(b,hs[s]) && sh[s]>=0 && !handOn[s])
@@ -2603,7 +2659,7 @@ namespace
 				if(ProbeSurface(b,n,b[hs[s]].rb,goal,h,z))
 				{
 					goal.z=z+0.06f*h;
-					if(Len(goal-shoulder)<0.72f*h)
+					if(Len(goal-shoulder)<(m.armReach[s]>0.f?0.95f*m.armReach[s]:0.72f*h))
 					{
 						PullBody(b,hs[s],chest,goal,40.f,10.f,h/t0,fade*0.6f*m.armPower[s],dt);
 						touched[hs[s]]=touched[chest]=true;
@@ -2759,24 +2815,27 @@ namespace
 
 	// Feedback partiel : le moteur garde la main sur les parents animes. Ne jamais leur ecrire.
 	// Les os dynamiques suivent la pose locale capturee, avec une limite de couple modeste.
-	int UpdatePartialFeedback(MuscleTask& m,const Body* b,int n,float dt)
+	int UpdatePartialFeedback(MuscleTask& m,const Body* b,int n,float dt,float authority=1.f)
 	{
+		if(!std::isfinite(authority)||authority<=0.f) return 0;
+		authority=Unit(authority);
 		if(!m.hasPose || m.poseCount!=n || m.poseSignature!=BodySignature(b,n)) return 0;
 		int done=0;
 		for(int k=0;k<n;++k)
 		{
 			int p=b[k].parent;
-			if(p<0||!Dyn(b,k)) continue;
+			if(p<0||p>=n||!Dyn(b,k)||!b[p].rb) continue;
 			UInt8* child=b[k].rb,*parent=b[p].rb;
-			float gain=0.3f*g_cfg.poseStrength;
+			float gain=0.3f*g_cfg.poseStrength*authority;
 			if(Dyn(b,p))
-				JointMuscle(child,parent,m.pose[k],{0,0,0},gain,g_cfg.poseDamping,2.f,dt);
+				JointMuscle(child,parent,m.pose[k],{0,0,0},gain,g_cfg.poseDamping*authority,2.f*authority,dt);
 			else if(At<UInt8>(parent,hk::kMotionType)==hk::kKeyframed)
 			{
 				V3 e=RotVec(Mul(Mul(RotOf(parent),m.pose[k]),Tr(RotOf(child))));
 				V3 rel=Load3(child,hk::kAngVelocity)-Load3(parent,hk::kAngVelocity);
-				V3 dw=g_cfg.adaptiveDeaths?ImplicitPD(e,rel,gain,g_cfg.poseDamping,1.f,dt):(e*gain-rel*g_cfg.poseDamping)*dt;
-				float mag=Len(dw),cap=2.f*dt*60.f;
+				float damping=g_cfg.poseDamping*authority;
+				V3 dw=g_cfg.adaptiveDeaths?ImplicitPD(e,rel,gain,damping,1.f,dt):(e*gain-rel*damping)*dt;
+				float mag=Len(dw),cap=2.f*dt*60.f*authority;
 				if(!std::isfinite(mag)) continue;
 				if(mag>cap) dw=dw*(cap/mag);
 				AddAngVel(child,dw); // reaction absorbee par l'autorite de l'animation
@@ -3131,7 +3190,13 @@ namespace
 		SInt32 knocked=m.dying ? 0 : KnockedState(m.ref);
 		if (!m.dying && (IsDead(m.ref) || !g_cfg.livingReactions || knocked < 0 || knocked >= 3)) return false;
 		if (m.liveBalance && !g_cfg.livingBalance) return false;
-		if (m.nativeTask && (!g_cfg.nativeFeedback || !g_cfg.livingBalance || knocked!=0)) return false;
+		if(m.nativeTask&&(!g_cfg.nativeFeedback||!g_cfg.livingBalance||knocked!=0)) return false;
+		if(!m.dying)
+		{
+			LiveGate gate=LivingGate(m,knocked);
+			if(gate==LiveGate::Stop) return false;
+			if(gate==LiveGate::Wait) {m.last=now;return now-m.start<=250;}
+		}
 		float dt = (now - m.last) / 1000.f;
 		m.last = now;
 		if (dt <= 0.f) return true;
@@ -3150,9 +3215,10 @@ namespace
 				for(int k=0;k<n;++k) if(Dyn(b,k)) { any=k; break; }
 				if(any>=0)
 				{
-					if(m.awaitDynamic) { m.awaitDynamic=false; m.start=m.last=now; }
-					float partDt=g_cfg.havokClock ? SamplePhysicsDelta(m,b[any].rb) : dt;
-					if(partDt>0.f && !UpdatePartialFeedback(m,b,n,partDt)) return false;
+					if(m.awaitDynamic) {m.awaitDynamic=false;m.start=m.last=now;age=0.f;}
+					float partDt=g_cfg.havokClock?SamplePhysicsDelta(m,b[any].rb):dt;
+					float authority=g_cfg.adaptiveDeaths?LivingEnvelope(age,m.duration):1.f;
+					if(partDt>0.f&&authority>0.f&&!UpdatePartialFeedback(m,b,n,partDt,authority)) return false;
 					return true;
 				}
 			}
@@ -3162,6 +3228,7 @@ namespace
 		UInt32 skeletonSignature=BodySignature(b,n);
 		if(m.hasPose&&(m.poseCount!=n||m.poseSignature!=skeletonSignature))
 		{
+			if(!m.dying) return false; // l'animation ou le squelette a change : rendre la main
 			m.hasPose=false; m.h0=0.f; m.liveBalance=false; m.recovery=false;
 			m.bodyScale=m.reach=0.f; m.armReach[0]=m.armReach[1]=m.legRest[0]=m.legRest[1]=0.f;
 			memset(m.armSegments,0,sizeof(m.armSegments)); memset(m.legSegments,0,sizeof(m.legSegments));
@@ -3178,7 +3245,6 @@ namespace
 			m.awaitDynamic=false; m.start=m.last=now; age=0.f;
 		}
 		// Un acteur renverse ne doit plus essayer de marcher avec l'ancien controleur debout.
-		if(!m.dying&&knocked!=0&&m.liveBalance) { m.liveBalance=false; m.death.upTime=0.f; m.stepFoot=-1; }
 		if(m.liveBalance && (!Dyn(b,pelvis)||!Dyn(b,FindBody(b,n,"Bip01 L Foot"))||!Dyn(b,FindBody(b,n,"Bip01 R Foot"))
 			||!Dyn(b,FindBody(b,n,"Bip01 L Calf"))||!Dyn(b,FindBody(b,n,"Bip01 R Calf"))))
 		{ m.liveBalance=false; m.death.upTime=0.f; }
@@ -3197,7 +3263,7 @@ namespace
 		float t = age / fmaxf(0.001f,m.duration);
 		float standT = (m.dying || m.liveBalance) ? m.death.upTime : 0.f;
 		bool legs = (m.dying || m.liveBalance) && m.h0 > 0.f && humanoid; // humain mort debout : modele de jambes, chute mesuree
-		bool adaptiveReflex=m.dying&&g_cfg.adaptiveDeaths&&humanoid&&!m.death.element&&!m.death.explosion;
+		bool adaptiveReflex=(m.dying||(!m.nativeTask&&knocked>0))&&g_cfg.adaptiveDeaths&&humanoid&&!m.death.element&&!m.death.explosion;
 		V3 observed={}; float observedMass=0.f;
 		if(adaptiveReflex)
 		{
@@ -3269,7 +3335,7 @@ namespace
 		// Si le corps quitte de nouveau le sol, suspendre les gestes au sol, sans relancer leur duree.
 		bool airborneAfterFloor=adaptiveFloor&&m.floor.entered&&!floorActive;
 		float strength;
-		if (!m.dying) strength = t < 0.6f ? 1.f : (1.f - t) / 0.4f;
+		if(!m.dying) strength=g_cfg.adaptiveDeaths?LivingEnvelope(age,m.duration):(t<0.6f?1.f:(1.f-t)/0.4f);
 		else if (age < standT) strength = 1.f;
 		else if (airborneAfterFloor) strength=0.f;
 		else if (!writhing)
@@ -3279,7 +3345,7 @@ namespace
 		}
 		else strength = g_cfg.writheStrength * (1.f - (age - fallEnd) / (g_cfg.writheTime > 0.f ? g_cfg.writheTime : 1.f));
 		strength=Unit(strength);
-		if(airborneAfterFloor) return true;
+		if(airborneAfterFloor||(!m.dying&&strength<=0.f)) return true;
 		bool fatigueActive=m.dying&&g_cfg.adaptiveDeaths&&humanoid&&!m.death.element&&!m.death.explosion;
 		if(fatigueActive)
 		{
@@ -3290,7 +3356,7 @@ namespace
 		bool touched[kMaxBodies] = {};
 		InternalMotion internal={};
 		// Les saisies externes et les corps encore animes ne sont pas un systeme ferme.
-		bool conservative=m.dying&&g_cfg.adaptiveDeaths&&!(g_cfg.terrainAware&&g_cfg.braceEnvironment&&g_cfg.gripEnvironment);
+		bool conservative=(m.dying||!m.nativeTask)&&g_cfg.adaptiveDeaths&&!(g_cfg.terrainAware&&g_cfg.braceEnvironment&&g_cfg.gripEnvironment);
 		bool creatureSupports[kMaxBodies]={};
 		if(conservative) internal.Capture(b,n);
 		int elem = m.death.element;
@@ -3376,8 +3442,9 @@ namespace
 		if (upright)
 		{
 			float hold=standT*(m.dying&&g_cfg.adaptiveDeaths?m.death.motion.hold:0.7f);
-			vital = m.liveBalance || age < hold ? 1.f : 1.f - (age - hold) / (standT - hold);
+			vital=m.liveBalance?(g_cfg.adaptiveDeaths?strength:1.f):(age<hold?1.f:1.f-(age-hold)/(standT-hold));
 		}
+		if(upright&&!m.dying&&!legs) {upright=false;m.death.upTime=0.f;}
 		if (upright && legs)
 		{
 			const char* why = "";
@@ -3439,7 +3506,7 @@ namespace
 			}
 		}
 
-		bool adaptiveCoordination=m.dying&&g_cfg.adaptiveDeaths&&humanoid&&elem==kElem_None&&!m.death.explosion;
+		bool adaptiveCoordination=(m.dying||(!m.nativeTask&&knocked>0))&&g_cfg.adaptiveDeaths&&humanoid&&elem==kElem_None&&!m.death.explosion;
 		if(adaptiveCoordination)
 		{
 			m.protectionBlend=BlendBehavior(m.protectionBlend,!upright&&!writhing?1.f:0.f,dt,10.f);
@@ -3497,6 +3564,22 @@ namespace
 			}
 		}
 
+		// La preparation du relever est exclusive : ni maintien d'une ancienne pose
+		// ni reflexe de chute ne doit concurrencer le membre qui prend appui.
+		if(!m.dying&&m.recovery&&g_cfg.recoveryAssist&&g_cfg.terrainAware&&humanoid&&
+			!upright&&!flying&&elem==kElem_None&&(knocked==1||knocked==2)&&age>0.35f)
+		{
+			bool assisted=RecoverHumanoid(m,b,n,chest,pelvis,dt,now,touched);
+			if(m.duration<=0.f) return false;
+			if(assisted&&internal.valid)
+			{
+				float g=Len(GravityOf(b[chest].rb));
+				internal.Project(b,nullptr,10.f*g*dt,6.f*dt*60.f,touched);
+			}
+			if(assisted) for(int k=0;k<n;++k) if(touched[k]) Wake(b[k].rb);
+			return true; // attendre aussi sans appliquer les muscles generiques
+		}
+
 		// 1. muscles des articulations.
 		//    Agonie (pose photographiee) : chaque articulation est un muscle qui ramene l'os vers sa rotation de la
 		//    pose debout par rapport a son parent (ressort amorti : force fPoseStrength, amortissement fPoseDamping).
@@ -3505,7 +3588,7 @@ namespace
 		//    une petite part de la pose reste (fFallPose). Sinon : simple raideur (la rotation relative est freinee).
 		//    L'effort est partage entre les deux os selon leur inertie : rien ne tourne « tout seul ».
 		bool posing = m.hasPose && m.poseCount == n && m.poseSignature == skeletonSignature && !writhing && !flying && elem == kElem_None && g_cfg.pose;
-		float poseScale = upright ? 0.25f + 0.75f * vital : (m.dying ? g_cfg.fallPose * strength : m.livePose ? 0.35f*strength : 0.f);
+		float poseScale=upright?(m.dying?0.25f+0.75f*vital:vital):(m.dying?g_cfg.fallPose*strength:m.livePose?0.35f*strength:0.f);
 		// il regarde celui qui lui tire dessus (pas apres une balle dans la tete)
 		int headIdx = -1;
 		V3 lookDir = {0, 0, 0};
@@ -3590,15 +3673,6 @@ namespace
 			}
 			touched[k] = touched[p] = true;
 		}
-
-		if (!m.dying && m.recovery && g_cfg.recoveryAssist && g_cfg.terrainAware && humanoid &&
-			!upright && !flying && elem==kElem_None && (knocked==1 || knocked==2) && age>0.35f &&
-			RecoverHumanoid(m,b,n,chest,pelvis,dt,now,touched))
-		{
-			for(int k=0;k<n;++k) if(touched[k]) Wake(b[k].rb);
-			return true;
-		}
-		if(m.duration<=0.f) return false;
 
 		// 2. les mains se tendent pour amortir la chute
 		const char* sides[2][2] = {{"Bip01 L Hand", "Bip01 L UpperArm"}, {"Bip01 R Hand", "Bip01 R UpperArm"}};
@@ -3860,6 +3934,7 @@ namespace
 		bool hasSnapshot;
 		bool noImpact;
 		bool confirmedFatal;
+		UInt32 feedbackSerial;
 		MuscleTask snapshot; // valeurs de pose seulement, jamais de pointeurs d'os
 	};
 	constexpr int kMaxPending = 16;
@@ -3955,6 +4030,9 @@ namespace
 		slot->hasSnapshot=snapshot!=nullptr;
 		slot->noImpact=noImpact;
 		slot->confirmedFatal=confirmedFatal||noImpact||inheritConfirmation;
+		slot->feedbackSerial=0;
+		if(!strcmp(what,"Feedback"))
+			for(const MuscleTask& task:g_muscles) if(task.refID==slot->refID&&task.ref==target&&task.nativeTask) {slot->feedbackSerial=task.taskSerial;break;}
 		if(snapshot) slot->snapshot=*snapshot;
 	}
 
@@ -3966,6 +4044,11 @@ namespace
 		for(PendingPush& p:g_pending) if(p.refID&&p.ref==ref&&p.what&&!strcmp(p.what,"Mort")) p.refID=0;
 	}
 
+	bool MatchesFeedbackTask(const PendingPush& p,const MuscleTask& task,DWORD now)
+	{
+		return p.feedbackSerial&&task.refID==p.refID&&task.ref==p.ref&&task.nativeTask&&
+			task.taskSerial==p.feedbackSerial&&now-task.start<=250;
+	}
 	void ProcessPending()
 	{
 		DWORD now = ReactionNow();
@@ -3994,15 +4077,18 @@ namespace
 			}
 			if(death&&p.noImpact&&waited<120) continue; // laisser OnHit fournir le profil exact
 			if (!death && dead) { p.refID = 0; continue; }
-			if(feedback&&!p.activationAttempted)
+			if(feedback)
 			{
 				bool active=false;
-				for(const MuscleTask& task:g_muscles) if(task.refID==p.refID&&task.ref==p.ref&&task.nativeTask&&now-task.start<=250) {active=true;break;}
+				for(const MuscleTask& task:g_muscles) if(MatchesFeedbackTask(p,task,now)) {active=true;break;}
 				if(!active) {p.refID=0;continue;}
+			}
+			if(feedback&&!p.activationAttempted)
+			{
 				p.activationAttempted=true;
 				if(!ActivateNativeFeedback(p.ref))
 				{
-					for(MuscleTask& task:g_muscles) if(task.refID==p.refID && task.ref==p.ref && task.nativeTask) task.refID=0;
+					for(MuscleTask& task:g_muscles) if(MatchesFeedbackTask(p,task,now)) task.refID=0;
 					p.refID=0; continue;
 				}
 				if(g_cfg.verbose) Log("Feedback natif %08X : actif",p.refID);
@@ -4392,7 +4478,7 @@ namespace
 			char bone[32]; snprintf(bone,sizeof(bone),"%s",b[i].name?b[i].name:"Bip01 Spine2");
 			V3 local=ToLocal(b[i].rb,p-BodyCenter(b[i].rb));
 			KnockDown(target, srcGame, g_cfg.knockForce * scale * size * (explosion ? g_cfg.explosionKnockMult : 1.f));
-			QueuePush(target,"Chute",bone,dir*(push*g_cfg.knockLocalShare),local,carry,&ds);
+			QueuePush(target,"Chute",bone,dir*(push*g_cfg.knockLocalShare),local,carry,&ds,prePose);
 			if(g_cfg.deferFatal) QueuePush(target,"Mort",bone,dir*deathPush,local,deathCarry,&ds,prePose);
 			st.charge=0.f;
 			if(g_cfg.verbose) Log("Renversement %08X : impulsion differee (sans double application)",RefID(target));
