@@ -44,7 +44,7 @@ struct NVSEMessagingInterface
 {
 	struct Message { const char* sender; UInt32 type; UInt32 dataLen; void* data; };
 	using EventCallback = void (*)(Message* msg);
-	enum { kMessage_PostLoad = 0, kMessage_PostLoadGame = 8, kMessage_DeferredInit = 18, kMessage_MainGameLoop = 20 };
+	enum { kMessage_PostLoad = 0, kMessage_ExitToMainMenu = 2, kMessage_PreLoadGame = 6, kMessage_PostLoadGame = 8, kMessage_NewGame = 14, kMessage_DeferredInit = 18, kMessage_MainGameLoop = 20 };
 	UInt32 version;
 	bool (*RegisterListener)(PluginHandle listener, const char* sender, EventCallback handler);
 	void* Dispatch;
@@ -163,6 +163,16 @@ namespace hk
 {
 	constexpr UInt32 kCollisionType = 0x28;   // UInt8 : 1 = corps rigide
 	constexpr UInt32 kFriction = 0x90;
+	// JIP LN NVSE internal/havok.h : hkpWorldObject, ConstraintContact, hkpRigidBody.
+	constexpr UInt32 kLayerType = 0x2C;
+	constexpr UInt32 kGroup = 0x2E;
+	constexpr UInt32 kContactsArr = 0xAC;
+	constexpr UInt32 kContactsSize = 0xB0;
+	constexpr UInt32 kContactsCap = 0xB2;
+	constexpr UInt32 kContactStride = 0x30;
+	constexpr UInt32 kContactBody = 0x08;
+	constexpr UInt32 kCdBody = 0x10;
+	constexpr UInt32 kCdBodyParent = 0x0C;
 	constexpr UInt32 kMotion = 0xE0;          // hkpMotion integre
 	constexpr UInt32 kMotionType = 0xE8;      // UInt8
 	constexpr UInt32 kRotation = 0xF0;        // hkMatrix3x4 : 3 colonnes hkVector4
@@ -192,6 +202,37 @@ namespace hk
 
 	// Echelle Havok de Fallout 3 / New Vegas : 1 unite Havok = 7 unites du jeu.
 	constexpr float kGameToHavok = 1.0f / 7.0f;
+}
+
+// ---- Fonctions natives confirmees par fnv_decomp (PC 1.4.0.525) ----
+namespace nativephysics
+{
+	constexpr UInt32 kSetFeedbackActive = 0x00C7B6A0;
+	constexpr UInt32 kFeedbackAvailable = 0x28C, kFeedbackEnabled = 0x28D, kFeedbackActive = 0x28E;
+	constexpr UInt32 kWorldSimulation = 0x08, kSimulationWorld = 0x0C, kSimulationPsiTime = 0x18;
+	constexpr UInt32 kStepDeltaTime = 0x00C91B10; // adresse documentee, lecture de diagnostic seulement
+}
+
+// ---- Horloge moteur (xNVSE GameAPI.h/.cpp, Hooks_Gameplay.cpp) ----
+namespace gameclock
+{
+	constexpr UInt32 kSecondsPassed = 0x11F6394 + 0x0C;
+	constexpr UInt32 kVatsObject = 0x11F2250;
+	constexpr UInt32 kVatsMultiplier = 0x9C8CC0;
+	constexpr UInt32 kPauseMenu = 0x11DAAC0;
+	constexpr UInt32 kConsoleSingleton = 0x71B160;
+	constexpr UInt32 kConsoleIsOpen = 0x4A4020;
+}
+
+// ---- Raycast monde (JIP LN NVSE internal/jip_core.cpp, RayCastData) ----
+namespace terrain
+{
+	constexpr UInt32 kAddr_TES = 0x11DEA10; // TES** (nvse/GameData.h)
+	constexpr UInt32 kAddr_CastRay = 0x458440; // thiscall(TES*, RayCastData*, 1)
+	constexpr UInt32 kRaySize = 0xB0;
+	constexpr UInt32 kRayFrom = 0x00, kRayTo = 0x10, kRayFilter = 0x24;
+	constexpr UInt32 kRayFraction = 0x40, kRayCdBody = 0x80;
+	constexpr UInt32 kProjectileLayer = 6;
 }
 
 // ---- Interface et reglages ----

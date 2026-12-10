@@ -218,6 +218,215 @@ int main()
 		Check(ok && d.Height() < 9.95f && d.Height() > 8.f, "jambe touchee : il s'affaisse un peu mais tient", d.Height());
 	}
 
+	// 10. plafond des reactions : une impulsion interne conserve la quantite de mouvement,
+	// meme lorsque les jambes sont legeres et que le plafond de 10 g s'applique.
+	{
+		Dummy d;
+		for (int k = 2; k < 6; ++k) At<float>(d.body[k].mem, hk::kInvMass) = 10.f;
+		bool touched[kMaxBodies] = {};
+		const char* why = "";
+		bool ok = BalanceHumanoid(d.m, d.b, 6, 1, 0, 0.f, dt, 1.f, 1000, touched, why);
+		V3 momentum = {0, 0, 0};
+		for (int k = 0; k < 6; ++k)
+			momentum = momentum + Load3(d.body[k].mem, hk::kLinVelocity) * MassOf(d.body[k].mem);
+		float dv = Len(Load3(d.body[4].mem, hk::kLinVelocity));
+		Check(ok && Len(momentum) < 1e-3f, "plafond des jambes : quantite de mouvement conservee", Len(momentum));
+		Check(dv > 0.f && dv <= 10.f * 9.8f * dt + 1e-4f, "plafond des jambes : acceleration maximale", dv);
+	}
+
+	// 11. contact natif : seul un corps externe de l'environnement est accepte.
+	{
+		Dummy d;
+		FakeBody floor;
+		InitBody(floor, {0, 0, 0}, 100.f, 100.f);
+		UInt8 world[32] = {};
+		At<void*>(floor.mem, hkworld::kWorldOfObject) = world;
+		At<void*>(d.body[4].mem, hkworld::kWorldOfObject) = world;
+		At<void*>(d.body[1].mem, hkworld::kWorldOfObject) = world;
+		At<UInt8>(floor.mem, hk::kCollisionType) = 1;
+		At<UInt8>(floor.mem, hk::kLayerType) = 13;
+		At<UInt8>(d.body[1].mem, hk::kCollisionType) = 1;
+		At<UInt8>(d.body[1].mem, hk::kLayerType) = 1;
+		alignas(16) UInt8 contact[hk::kContactStride] = {};
+		At<UInt8*>(contact, hk::kContactBody) = floor.mem;
+		At<const UInt8*>(d.body[4].mem, hk::kContactsArr) = contact;
+		At<UInt16>(d.body[4].mem, hk::kContactsSize) = 1;
+		At<UInt16>(d.body[4].mem, hk::kContactsCap) = 1;
+		Check(HasSupportContact(d.b, 6, d.body[4].mem), "contact : terrain externe accepte", 1.f);
+		At<UInt8>(floor.mem, hk::kLayerType) = 8;
+		Check(!HasSupportContact(d.b, 6, d.body[4].mem), "contact : autre acteur refuse", 0.f);
+		At<UInt8*>(contact, hk::kContactBody) = d.body[1].mem;
+		Check(!HasSupportContact(d.b, 6, d.body[4].mem), "contact : propre squelette refuse", 0.f);
+		At<UInt16>(d.body[4].mem, hk::kContactsSize) = 2;
+		Check(!HasSupportContact(d.b, 6, d.body[4].mem), "contact : taille incoherente refusee", 0.f);
+	}
+
+	// 12. hauteur de reception : les marches praticables sont suivies, les vides et murs refuses.
+	{
+		float z = 0.f;
+		Check(LandingHeight(1.f, 0.f, 2.f, 10.f, z) && fabsf(z - 3.f) < 1e-5f, "pas : hauteur de marche conservee", z);
+		Check(LandingHeight(1.f, 0.f, -2.f, 10.f, z) && fabsf(z + 1.f) < 1e-5f, "pas : descente praticable", z);
+		Check(!LandingHeight(1.f, 0.f, 4.f, 10.f, z), "pas : marche trop haute refusee", z);
+		Check(!LandingHeight(1.f, 0.f, -5.f, 10.f, z), "pas : vide trop profond refuse", z);
+	}
+
+	// 13. l'horloge ne consomme pas la reaction pendant une pause, borne les blocages.
+	{
+		ReactionClock clock;
+		DWORD start = clock.Now();
+		for (int i=0; i<60; ++i) clock.Advance(1.f/60.f,false);
+		Check(clock.Now()-start >= 999 && clock.Now()-start <= 1001, "horloge : 60 images = une seconde", float(clock.Now()-start));
+		DWORD before = clock.Now();
+		clock.Advance(10.f,true);
+		Check(clock.Now()==before && clock.dt==0.f, "horloge : pause", float(clock.Now()-before));
+		clock.Advance(10.f,false);
+		Check(clock.Now()-before<=51 && clock.dt<=0.05f, "horloge : blocage borne", float(clock.Now()-before));
+	}
+
+	// 14. demi-tour et changement de vitesse angulaire avec inerties anisotropes.
+	{
+		V3 v=RotVec(AxisAngle({1,2,3},3.14159265f));
+		Check(fabsf(Len(v)-3.14159265f)<0.002f,"RotVec : demi-tour",Len(v));
+		Check(fabsf(Len(TurnTo({1,0,0},{-1,0,0},1.f))-1.f)<1e-4f,"TurnTo : antiparallele",Len(TurnTo({1,0,0},{-1,0,0},1.f)));
+		FakeBody child,parent;
+		InitBody(child,{0,0,1},2.f,2.f); InitBody(parent,{0,0,0},5.f,5.f);
+		At<float>(child.mem,hk::kInvInertia+4)=0.2f; At<float>(child.mem,hk::kInvInertia+8)=0.1f;
+		SetRot(child,AxisAngle({1,2,3},0.7f));
+		V3 want={1.f,-0.5f,0.25f};
+		bool ok=ApplyRelativeAngularChange(child.mem,parent.mem,want);
+		V3 actual=Load3(child.mem,hk::kAngVelocity)-Load3(parent.mem,hk::kAngVelocity);
+		Check(ok && Len(actual-want)<1e-4f,"couple : variation relative demandee",Len(actual-want));
+		V3 wc=ToLocal(child.mem,Load3(child.mem,hk::kAngVelocity));
+		V3 pc=ToWorld(child.mem,{wc.x/0.5f,wc.y/0.2f,wc.z/0.1f});
+		V3 pp=Load3(parent.mem,hk::kAngVelocity)*5.f;
+		Check(Len(pc+pp)<1e-4f,"couple : moment angulaire conserve",Len(pc+pp));
+	}
+
+	// 15. la cible de la main est accessible et se trouve avant la surface.
+	{
+		V3 target={};
+		Check(BraceTarget({0,0,0},{0.8f,0,0},1.f,target) && fabsf(target.x-0.74f)<1e-4f,"appui : main avant surface",target.x);
+		Check(!BraceTarget({0,0,0},{1.2f,0,0},1.f,target),"appui : surface hors portee",0.f);
+	}
+
+	// 16. zone d'appui : un pied en l'air ne masque pas un desequilibre.
+	{
+		V3 feet[2]={{0,0,0},{6,0,1}}, cp={5,0,0}, closest={};
+		bool ground[2]={true,false};
+		Check(fabsf(SupportDistance(cp,feet,ground,closest)-5.f)<1e-4f,"appui : pied en l'air ignore",closest.x);
+		Check(SwingFoot(cp,feet,ground)==1,"pas : ne leve pas le seul pied d'appui",float(SwingFoot(cp,feet,ground)));
+		ground[0]=false;
+		Check(SwingFoot(cp,feet,ground)==-1,"pas : aucun appui",float(SwingFoot(cp,feet,ground)));
+	}
+	// 17. restaurer les valeurs natives sans ecraser les autres mods.
+	{
+		SettingOverride s;
+		Check(s.Set(10,20)==20 && s.Restore(20)==10,"reglage : restauration de la valeur initiale",10.f);
+		s.Set(10,20);
+		Check(s.Restore(30)==30,"reglage : valeur externe preservee",30.f);
+		s.Set(10,20); s.Set(30,40);
+		Check(s.Restore(40)==30,"reglage : derniere valeur externe restauree",30.f);
+	}
+	// 18. signature de pose : la meme quantite d'os ne suffit pas.
+	{
+		Dummy d;
+		UInt32 first=BodySignature(d.b,6);
+		d.b[2].name="Other bone";
+		Check(first!=BodySignature(d.b,6),"pose : changement du squelette detecte",1.f);
+	}
+
+	// 19. horloge PSI : aucun double traitement, nouveau monde et recul recalibrent.
+	{
+		PsiSample p={}; int w=0,w2=0;
+		Check(p.Advance(&w,1.f)<0.f,"PSI : premier echantillon",-1.f);
+		Check(p.Advance(&w,1.f)==0.f,"PSI : aucun sous-pas avance",0.f);
+		Check(fabsf(p.Advance(&w,1.02f)-0.02f)<1e-5f,"PSI : avance de simulation",0.02f);
+		Check(p.Advance(&w,0.1f)<0.f,"PSI : recul/recalage",-1.f);
+		Check(p.Advance(&w2,1.f)<0.f,"PSI : changement de monde",-1.f);
+		Check(p.Advance(&w2,1.1f)<=0.05f,"PSI : delta plafonne",0.05f);
+	}
+	// 20. accroche souple : force limitee, casse en cas d'etirement ou de surcharge.
+	{
+		V3 J={};
+		bool ok=GripImpulse({0.01f,0,0},{0,0,0},1.f,2.f,9.8f,dt,J);
+		Check(ok && J.x>0 && Len(J)<=2.f*9.8f*3.f*dt+1e-5f,"accroche : attraction bornee",Len(J));
+		Check(!GripImpulse({0.3f,0,0},{0,0,0},1.f,2.f,9.8f,dt,J),"accroche : casse par extension",0.f);
+		Check(!GripImpulse({0,0,0},{100.f,0,0},1.f,2.f,9.8f,dt,J),"accroche : casse par surcharge",0.f);
+	}
+	// 21. relever : attendre l'arret, preparer les appuis, rendre la main une fois redresse.
+	{
+		Check(ChooseRecovery(1.f,0.f,8.f,10.f,T0,false,false)==RecoveryStage::Wait,"relever : attend la fin de chute",0.f);
+		Check(ChooseRecovery(2.f,0.f,0.f,10.f,T0,false,true)==RecoveryStage::Tuck,"relever : sur le dos",1.f);
+		Check(ChooseRecovery(2.f,0.f,0.f,10.f,T0,false,false)==RecoveryStage::Brace,"relever : cherche appui",2.f);
+		Check(ChooseRecovery(5.f,0.5f,0.f,10.f,T0,true,false)==RecoveryStage::Raise,"relever : aide avec appui",3.f);
+		Check(ChooseRecovery(8.f,0.8f,0.f,10.f,T0,true,false)==RecoveryStage::Handoff,"relever : rend la main",4.f);
+	}
+
+	// 22. feedback partiel : ne modifie pas un parent anime, meme si l'enfant est dynamique.
+	{
+		Dummy d;
+		d.m.hasPose=true; d.m.poseCount=6; d.m.poseSignature=BodySignature(d.b,6);
+		for(int k=0;k<6;++k) d.m.pose[k]=RotOf(d.body[k].mem);
+		for(int k=0;k<6;++k) At<UInt8>(d.body[k].mem,hk::kMotionType)=hk::kKeyframed;
+		At<UInt8>(d.body[1].mem,hk::kMotionType)=hk::kBox;
+		SetRot(d.body[1],AxisAngle({0,0,1},0.5f));
+		int done=UpdatePartialFeedback(d.m,d.b,6,dt);
+		Check(done==1 && Len(Load3(d.body[1].mem,hk::kAngVelocity))>0.f,"feedback : membre dynamique pilote",float(done));
+		Check(Len(Load3(d.body[0].mem,hk::kAngVelocity))==0.f,"feedback : parent anime inchange",0.f);
+	}
+
+	// 23. INI et impulsions invalides : pas de contamination numerique.
+	{
+		Check(ParseFiniteNumber("nan",2.f)==2.f,"INI : NaN refuse",2.f);
+		Check(ParseFiniteNumber("inf",2.f)==2.f,"INI : infini refuse",2.f);
+		Check(ParseFiniteNumber("1.2abc",2.f)==2.f,"INI : suffixe invalide refuse",2.f);
+		Check(ParseFiniteNumber(" 1.25 ",2.f)==1.25f,"INI : valeur valide",1.25f);
+		FakeBody f; InitBody(f,{0,0,0},2.f,2.f);
+		V3 bad={nanf(""),0,0};
+		Check(!ApplyImpulse(f.mem,bad,{0,0,0}),"impulsion : NaN refuse",0.f);
+		AddLinVel(f.mem,bad);
+		Check(Finite(Load3(f.mem,hk::kLinVelocity)),"vitesse : NaN ignore",0.f);
+	}
+	// 24. contrainte virtuelle : vitesse relative corrigee, moment lineaire ET angulaire conserves.
+	{
+		FakeBody hand,object;
+		InitBody(hand,{0,0,0},2.f,2.f); InitBody(object,{0,1,0},4.f,4.f);
+		V3 p={0,0.5f,0},J={};
+		bool ok=SolvePointGrip(hand.mem,object.mem,p,{0.05f,0,0},1.f,dt,J);
+		Check(ok&&J.x>0.f&&Len(J)<=2.f*9.8f*3.f*dt+1e-5f,"accroche effective : impulsion bornee",Len(J));
+		ApplyImpulse(hand.mem,J,p); ApplyImpulse(object.mem,J*-1.f,p);
+		V3 ph=Load3(hand.mem,hk::kLinVelocity)*2.f,po=Load3(object.mem,hk::kLinVelocity)*4.f;
+		V3 angular=Load3(hand.mem,hk::kAngVelocity)*2.f+Load3(object.mem,hk::kAngVelocity)*4.f+Cross(BodyCenter(object.mem),po);
+		Check(Len(ph+po)<1e-5f,"accroche effective : moment lineaire conserve",Len(ph+po));
+		Check(Len(angular)<1e-5f,"accroche effective : moment angulaire conserve",Len(angular));
+		Check(PointVelocity(hand.mem,p).x>PointVelocity(object.mem,p).x,"accroche effective : point rapproche",PointVelocity(hand.mem,p).x);
+	}
+
+	// 25. morphologie : les extremites portantes, pas la tete ou la queue.
+	{
+		Body creature[8]={{"Body",nullptr,-1},{"Leg Front L",nullptr,0},{"Paw Front L",nullptr,1},{"Leg Front R",nullptr,0},{"Paw Front R",nullptr,3},{"Tail",nullptr,0},{"Head",nullptr,0},{"Wing",nullptr,0}};
+		int feet[16]={};
+		int count=SupportLimbs(creature,8,0,feet,16);
+		Check(count==2&&feet[0]==2&&feet[1]==4,"morphologie : extremites distales seules",float(count));
+		Check(!SupportLimbName("Tail claw")&&SupportLimbName("Left hind FOOT"),"morphologie : filtre des noms",1.f);
+	}
+	// 26. polygone d'appui : interieur, exterieur, points dupliques et segment.
+	{
+		V3 corners[5]={{-1,-1,0},{1,1,0},{-1,1,0},{1,-1,0},{-1,-1,1}},q={};
+		Check(FootprintDistance({0,0,0},corners,5,q)<1e-5f,"polygone : centre stable",0.f);
+		Check(fabsf(FootprintDistance({3,0,0},corners,5,q)-2.f)<1e-5f&&fabsf(q.x-1.f)<1e-5f,"polygone : distance exterieure",q.x);
+		V3 segment[3]={{-1,0,0},{1,0,0},{1,0,0}};
+		Check(fabsf(FootprintDistance({0,2,0},segment,3,q)-2.f)<1e-5f,"polygone : deux appuis",2.f);
+	}
+
+	// 27. relever : mouvement du tronc borne, vers l'appui reel.
+	{
+		V3 goal=RecoveryGoal({0,0,1},{5,0,0},0.f,10.f,0.68f);
+		Check(fabsf(goal.x-1.8f)<1e-4f&&fabsf(goal.z-6.8f)<1e-4f,"relever : cible verticale et translation bornees",goal.x);
+		goal=RecoveryGoal({0,0,1},{0.5f,0,0},0.f,10.f,0.68f);
+		Check(fabsf(goal.x-0.5f)<1e-4f,"relever : appui proche sans depassement",goal.x);
+	}
+
 	// Pour information (pas un test) : ce qu'il fait selon la force de la poussee, sur 5 secondes
 	printf("\nPoussee (x h0/T0)  ->  resultat sur 5 s\n");
 	for (float push : {0.1f, 0.2f, 0.4f, 0.6f, 0.9f, 1.3f, 1.8f})
