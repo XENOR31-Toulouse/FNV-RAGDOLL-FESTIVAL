@@ -375,6 +375,33 @@ int main()
 		Check(Len(Load3(d.body[0].mem,hk::kAngVelocity))==0.f,"feedback : parent anime inchange",0.f);
 	}
 
+	// 23. INI et impulsions invalides : pas de contamination numerique.
+	{
+		Check(ParseFiniteNumber("nan",2.f)==2.f,"INI : NaN refuse",2.f);
+		Check(ParseFiniteNumber("inf",2.f)==2.f,"INI : infini refuse",2.f);
+		Check(ParseFiniteNumber("1.2abc",2.f)==2.f,"INI : suffixe invalide refuse",2.f);
+		Check(ParseFiniteNumber(" 1.25 ",2.f)==1.25f,"INI : valeur valide",1.25f);
+		FakeBody f; InitBody(f,{0,0,0},2.f,2.f);
+		V3 bad={nanf(""),0,0};
+		Check(!ApplyImpulse(f.mem,bad,{0,0,0}),"impulsion : NaN refuse",0.f);
+		AddLinVel(f.mem,bad);
+		Check(Finite(Load3(f.mem,hk::kLinVelocity)),"vitesse : NaN ignore",0.f);
+	}
+	// 24. contrainte virtuelle : vitesse relative corrigee, moment lineaire ET angulaire conserves.
+	{
+		FakeBody hand,object;
+		InitBody(hand,{0,0,0},2.f,2.f); InitBody(object,{0,1,0},4.f,4.f);
+		V3 p={0,0.5f,0},J={};
+		bool ok=SolvePointGrip(hand.mem,object.mem,p,{0.05f,0,0},1.f,dt,J);
+		Check(ok&&J.x>0.f&&Len(J)<=2.f*9.8f*3.f*dt+1e-5f,"accroche effective : impulsion bornee",Len(J));
+		ApplyImpulse(hand.mem,J,p); ApplyImpulse(object.mem,J*-1.f,p);
+		V3 ph=Load3(hand.mem,hk::kLinVelocity)*2.f,po=Load3(object.mem,hk::kLinVelocity)*4.f;
+		V3 angular=Load3(hand.mem,hk::kAngVelocity)*2.f+Load3(object.mem,hk::kAngVelocity)*4.f+Cross(BodyCenter(object.mem),po);
+		Check(Len(ph+po)<1e-5f,"accroche effective : moment lineaire conserve",Len(ph+po));
+		Check(Len(angular)<1e-5f,"accroche effective : moment angulaire conserve",Len(angular));
+		Check(PointVelocity(hand.mem,p).x>PointVelocity(object.mem,p).x,"accroche effective : point rapproche",PointVelocity(hand.mem,p).x);
+	}
+
 	// Pour information (pas un test) : ce qu'il fait selon la force de la poussee, sur 5 secondes
 	printf("\nPoussee (x h0/T0)  ->  resultat sur 5 s\n");
 	for (float push : {0.1f, 0.2f, 0.4f, 0.6f, 0.9f, 1.3f, 1.8f})
