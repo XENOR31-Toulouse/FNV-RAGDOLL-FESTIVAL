@@ -1095,6 +1095,9 @@ namespace
 		bool floorTargetInitialized[2];
 		FootObservation creatureObservation[16];
 		float creatureProbeTime;
+		V3 predictedImpact;
+		DWORD nextImpactProbe;
+		bool predictedImpactValid;
 	};
 	constexpr int kMaxMuscles = 24;
 	SInt32 KnockedState(void* actorRef); // plus bas
@@ -1792,6 +1795,29 @@ namespace
 		return RaycastEnvironmentState(b,n,source,a,end,hit,hitBody)==RayState::Surface;
 	}
 
+	// Courte extrapolation balistique en deux segments. Aucune force n'est
+	// ajoutee au corps ; un resultat ne sert qu'a orienter un reflexe de protection.
+	bool PredictImpact(const Body* b,int n,UInt8* source,V3 p,V3 v,V3 gravity,float h,V3& hit)
+	{
+		float g=Len(gravity),speed=Len(v);
+		if(!Finite(p)||!Finite(v)||!Finite(gravity)||!(h>0.f&&g>0.f)||
+			!std::isfinite(h*g)||!std::isfinite(speed)) return false;
+		float t=fminf(0.28f,0.65f*sqrtf(h/g));
+		t=fminf(t,0.85f*h/fmaxf(0.001f,speed+0.5f*g*t));
+		if(t<0.025f) return false;
+		V3 from=p;
+		for(int j=1;j<=2;++j)
+		{
+			float s=t*j*0.5f;V3 to=p+v*s+gravity*(0.5f*s*s),point;
+			if(Len(to-from)<1e-5f) continue;
+			RayState ray=RaycastEnvironmentState(b,n,source,from,to,point);
+			if(ray==RayState::Surface) {if(!Finite(point)) return false;hit=point;return true;}
+			if(ray!=RayState::Clear) return false;
+			from=to;
+		}
+		return false;
+	}
+
 	bool ProbeSurface(const Body* b, int n, UInt8* source, V3 p, float h0, float& z,UInt8** surface=nullptr)
 	{
 		if (!(h0 > 0.f)) return false;
@@ -1950,6 +1976,21 @@ namespace
 		return std::isfinite(result);
 	}
 
+	// Mesure locale du relief autour du point de reception. Une surface trop
+	// inclinee, discontinue ou inconnue est refusee. Ce n'est pas un sweep.
+	bool LandingPatch(const Body* b,int n,UInt8* source,V3 p,float h,float z)
+	{
+		if(!(h>0.f)||!std::isfinite(z)) return false;
+		float radius=0.07f*h;
+		const V3 offsets[4]={{radius,0,0},{-radius,0,0},{0,radius,0},{0,-radius,0}};
+		float heights[4];
+		for(int k=0;k<4;++k)
+			if(!ProbeSurface(b,n,source,p+offsets[k],h,heights[k])||
+				fabsf(heights[k]-z)>0.09f*h) return false;
+		float sx=(heights[0]-heights[1])/(2.f*radius),sy=(heights[2]-heights[3])/(2.f*radius);
+		return std::isfinite(sx*sx+sy*sy)&&sx*sx+sy*sy<=0.85f*0.85f;
+	}
+
 	// Cherche une alternative proche si le pas ideal vise le vide.
 	// Un rayon horizontal peut detecter un obstacle, mais ne remplace pas un sweep de la jambe.
 	bool PlanLanding(const Body* b,int n,UInt8* source,V3 other,V3 start,V3 desired,float h0,V3& landing,float& lift)
@@ -1970,6 +2011,7 @@ namespace
 			float apex=fmaxf(p.z,start.z)+clearance;
 			V3 from={start.x,start.y,apex},to={p.x,p.y,apex},hit;
 			if(RaycastEnvironmentState(b,n,source,from,to,hit)!=RayState::Clear) continue;
+			if(!LandingPatch(b,n,source,p,h0,z)) continue;
 			landing=p; lift=clearance; return true;
 		}
 		return false;
@@ -2951,6 +2993,7 @@ namespace
 			memset(m.armSegments,0,sizeof(m.armSegments)); memset(m.legSegments,0,sizeof(m.legSegments));
 			m.reflex=FallReflex{}; m.guardInitialized[0]=m.guardInitialized[1]=false;
 			m.floorTargetInitialized[0]=m.floorTargetInitialized[1]=false;
+			m.predictedImpactValid=false;m.nextImpactProbe=0;
 			m.creatureFeetCount=0;m.creatureHeight=0.f;m.creatureProbeTime=0.f;
 			memset(m.creatureObservation,0,sizeof(m.creatureObservation));
 			CaptureLimbLengths(m,b,n);
@@ -3365,6 +3408,16 @@ namespace
 		const char* sides[2][2] = {{"Bip01 L Hand", "Bip01 L UpperArm"}, {"Bip01 R Hand", "Bip01 R UpperArm"}};
 		V3 chestPos = BodyCenter(b[chest].rb);
 		bool protecting=adaptiveReflex&&!upright&&!writhing&&!flying;
+		if(protecting&&g_cfg.terrainAware&&g_cfg.braceEnvironment)
+		{
+			if(!m.nextImpactProbe||now>=m.nextImpactProbe)
+			{
+				m.nextImpactProbe=now+100;
+				m.predictedImpactValid=PredictImpact(b,n,b[chest].rb,chestPos,
+					Load3(b[chest].rb,hk::kLinVelocity),GravityOf(b[chest].rb),m.bodyScale,m.predictedImpact);
+			}
+		}
+		else {m.predictedImpactValid=false;m.nextImpactProbe=0;}
 		FallFrame frame={}; V3 direction={},headPos=chestPos;
 		if(protecting&&Dyn(b,pelvis))
 		{
@@ -3476,6 +3529,11 @@ namespace
 				{
 					m.braceCheck[s] = now + 100;
 					V3 rayDirection = Norm(target - sh);
+					V3 predicted=m.predictedImpact-sh;float distance=Len(predicted);
+					// Le rayon de la main doit toujours retrouver une surface atteignable.
+					// L'estimation du torse n'est jamais un objet a saisir.
+					if(m.predictedImpactValid&&std::isfinite(distance)&&distance>=0.15f*m.reach&&distance<=1.05f*m.reach)
+						rayDirection=Norm(predicted);
 					V3 hit;
 					m.braceObject[s]=nullptr;
 					m.braceValid[s] = RaycastEnvironment(b,n,b[hand].rb,sh,sh+rayDirection*m.reach,hit,&m.braceObject[s])

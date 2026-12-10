@@ -9,7 +9,10 @@ Plugin xNVSE pour Fallout New Vegas : les PNJ **vivants** réagissent physiqueme
 - Validation numérique des deux côtés d'une traction ou d'un couple avant écriture ; les corps encore animés sont exclus des couples internes. Les limites négatives ou invalides sont refusées. La projection globale évite les écritures quand aucune vitesse n'a changé.
 - L'observation de stabilisation au sol mémorise la vitesse après les actions musculaires, afin de ne pas interpréter ses propres impulsions comme un nouveau choc.
 
-Aucun nouvel offset mémoire ni hook. Les corrections numériques et de stabilisation sont actives par défaut. Aucun essai dans FalloutNV.exe.
+- Mode TerrainAware + BraceEnvironment (toujours expérimental, désactivé par défaut) : courte extrapolation balistique du tronc en deux segments, au maximum toutes les 100 ms, pour orienter le rayon de protection des mains. Le rayon de la main doit toujours retrouver une surface réelle atteignable ; aucune saisie ou poussée n'est créée par la prédiction.
+- Mode TerrainAware : échantillonnage du relief autour du point d'arrivée du pied ; les pentes fortes, bords et résultats indisponibles sont refusés. Les rayons ne constituent pas un balayage volumique de la jambe.
+
+Aucun nouvel offset mémoire ni hook. Les corrections numériques et de stabilisation sont actives par défaut. Les tests de rayons sont simulés, sans validation dans FalloutNV.exe.
 
 ## Nouveautés 0.25.0-alpha
 

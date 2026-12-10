@@ -835,6 +835,32 @@ int main()
 		Check(ok&&!any,"projection : aucun changement sans effort",0.f);
 	}
 
+	// 58. anticipation : deux segments, abandon en cas de requete incertaine.
+	{
+		Dummy d;V3 hit={};
+		g_mockRay=[](V3 a,V3 b,V3& p,UInt8**)->RayState
+		{
+			if(a.x<0.2f) return RayState::Clear;
+			p=(a+b)*0.5f;return RayState::Surface;
+		};
+		Check(PredictImpact(d.b,6,d.body[1].mem,{0,0,2},{4,0,0},{0,0,-9.8f},2.f,hit)&&hit.x>0.4f&&hit.z<2.f,
+			"anticipation : obstacle sur second segment balistique",hit.x);
+		g_mockRay=[](V3,V3,V3&,UInt8**)->RayState{return RayState::Unavailable;};
+		Check(!PredictImpact(d.b,6,d.body[1].mem,{0,0,2},{4,0,0},{0,0,-9.8f},2.f,hit),"anticipation : inconnu refuse",0.f);
+		g_mockRay=nullptr;
+	}
+	// 59. reception : pentes faibles, fortes et bords.
+	{
+		Dummy d; V3 p={0,0,0.5f};
+		g_mockRay=[](V3 a,V3,V3& hit,UInt8**)->RayState{hit={a.x,a.y,0.4f*a.x+0.3f*a.y};return RayState::Surface;};
+		Check(LandingPatch(d.b,6,d.body[4].mem,p,10.f,0.f),"terrain : pente moderee acceptee",1.f);
+		g_mockRay=[](V3 a,V3,V3& hit,UInt8**)->RayState{hit={a.x,a.y,a.x};return RayState::Surface;};
+		Check(!LandingPatch(d.b,6,d.body[4].mem,p,10.f,0.f),"terrain : pente trop forte refusee",0.f);
+		g_mockRay=[](V3 a,V3,V3& hit,UInt8**)->RayState{if(a.x>0.5f)return RayState::Clear;hit={a.x,a.y,0.f};return RayState::Surface;};
+		Check(!LandingPatch(d.b,6,d.body[4].mem,p,10.f,0.f),"terrain : bord sans appui refuse",0.f);
+		g_mockRay=nullptr;
+	}
+
 	// Pour information (pas un test) : ce qu'il fait selon la force de la poussee, sur 5 secondes
 	printf("\nPoussee (x h0/T0)  ->  resultat sur 5 s\n");
 	for (float push : {0.1f, 0.2f, 0.4f, 0.6f, 0.9f, 1.3f, 1.8f})
