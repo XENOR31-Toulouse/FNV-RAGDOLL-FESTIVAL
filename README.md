@@ -1,8 +1,17 @@
 # NV Reactive Ragdoll
 
-Plugin xNVSE pour Fallout New Vegas : les PNJ **vivants** réagissent physiquement aux coups. Le mod est autonome : il remplace le mod Ragdolls (ne pas les activer ensemble). Conception : [docs/00-conception.md](docs/00-conception.md).
+Plugin xNVSE pour Fallout New Vegas : morts réactives pilotées par la physique Havok, inspirées d’Euphoria. Le mod est autonome : il remplace le mod Ragdolls (ne pas les activer ensemble). Conception : [docs/00-conception.md](docs/00-conception.md).
 
-État : version 0.34.0-alpha, **pas encore testée en jeu** (les calculs d'équilibre sont vérifiés hors du jeu par `test.cmd`). Les PNJ vivants restent ceux du jeu de base : tout se joue à leur mort, façon Euphoria, exagérée. Presque chaque mort (tir à la tête compris) commence par une **agonie debout** : ses jambes le portent en poussant sur le sol, il se retient, fait des pas pour se rattraper quand la balle ou son élan le déséquilibrent (point de capture), mouline des bras, regarde son tireur, porte la main à sa blessure, encaisse les balles suivantes (jambe touchée qui flanche, bras qui pend, dos qui plie). Il tombe quand il perd vraiment l'équilibre ou que ses forces sont parties, se protège en tombant, puis se tord au sol. Explosions, feu et courant ont leurs propres morts ; les créatures ont un modèle plus simple.
+État : version 0.35.0-alpha, **pas encore testée en jeu** (les calculs d'équilibre sont vérifiés hors du jeu par `test.cmd`). Les PNJ vivants restent ceux du jeu de base : tout se joue à leur mort, façon Euphoria, exagérée. Presque chaque mort (tir à la tête compris) commence par une **agonie debout** : ses jambes le portent en poussant sur le sol, il se retient, fait des pas pour se rattraper quand la balle ou son élan le déséquilibrent (point de capture), mouline des bras, regarde son tireur, porte la main à sa blessure, encaisse les balles suivantes (jambe touchée qui flanche, bras qui pend, dos qui plie). Il tombe quand il perd vraiment l'équilibre ou que ses forces sont parties, se protège en tombant, puis se tord au sol. Explosions, feu et courant ont leurs propres morts ; les créatures ont un modèle plus simple.
+
+## Nouveautés 0.35.0-alpha — alpha de finalisation
+
+- Contacts de chute humanoïdes : estimation de la région des chocs par les décélérations verticales des os bas, la vitesse du centre de masse et le retrait de la gravité. Les mesures comparent les vitesses après les propres impulsions du plugin. Le mode TerrainAware exige un contact natif pour la région candidate.
+- Relâchement temporaire des articulations de la région touchée, mains rapprochées pour la protection de la tête et autorité musculaire réduite pendant les roulades et glissades estimées. Aucun frein externe ou rebond artificiel : Havok garde les collisions, les restitutions et la trajectoire.
+- Au sol, enveloppe d'extinction à pente continue et fin anticipée possible uniquement dans le dernier tiers de la durée, si tous les corps dynamiques sont suffisamment calmes. Une nouvelle chute après l'entrée au sol suspend les efforts et invalide leurs cibles sans réinitialiser la minuterie. Un relâchement final engagé n'est jamais relancé.
+- Réglages par défaut inchangés : morts adaptatives actives, réactions vivantes et lectures expérimentales désactivées. Vérification automatique du ZIP, de la DLL PE32 x86, des réglages et du menu. [Protocole final d'essai](docs/validation-v035.md).
+
+Le premier choc et la roulade restent des inférences, pas une mesure de la normale, de la force ou du point de contact. Aucun nouvel offset ni hook. Cette alpha n'est pas déclarée stable avant des essais dans FalloutNV.exe.
 
 ## Nouveautés 0.34.0-alpha
 
@@ -197,7 +206,7 @@ Références horloge : [xNVSE Hooks_Gameplay.cpp](https://github.com/xNVSE/NVSE/
 build.cmd
 ```
 
-Le script produit `build\NVReactiveRagdoll.dll` (32 bits), le copie avec le .ini dans `dist\Data\NVSE\Plugins\`, et dans le mod Mod Organizer `NV Reactive Ragdoll (dev)` s'il existe. Le .ini du mod MO2 n'est jamais écrasé : tes réglages restent.
+Le script produit `build\NVReactiveRagdoll.dll` (32 bits), le copie dans `dist\Data\NVSE\Plugins\`, place le .ini dans `dist\Data\Config\` et le menu dans `dist\Data\MCM\`, et dans le mod Mod Organizer `NV Reactive Ragdoll (dev)` s'il existe. Le .ini du mod MO2 n'est jamais écrasé : tes réglages restent.
 
 ## Tester les calculs hors du jeu
 
@@ -214,6 +223,10 @@ package.cmd
 ```
 
 Compile, puis crée `dist\NVReactiveRagdoll-<version>.zip` (racine = dossier Data : `NVSE\Plugins\` avec la DLL et la licence, `Config\` avec le .ini, `MCM\` avec le menu). La version vient de `kVersionName` dans `src\main.cpp`. La description pour Nexus est dans [docs/nexus-description.bbcode](docs/nexus-description.bbcode).
+
+## Installer l’alpha
+
+Télécharger l’artefact **NVReactiveRagdoll-Windows-x86** du dernier run réussi sur [GitHub Actions](https://github.com/XENOR31-Toulouse/FNV-RAGDOLL-FESTIVAL/actions). Extraire le ZIP extérieur d’artefact GitHub, puis installer `NVReactiveRagdoll-0.35.0-alpha.zip` avec MO2 ou Vortex. Le téléchargement des artefacts nécessite un accès au dépôt ; leur rétention est de 14 jours. Aucun ESP à activer. Désactiver Ragdolls, conserver NV Compatibility Skeleton et xNVSE. En cas de mise à jour, sauvegarder l’ancien INI et vérifier `[General] bEnabled=1`, `[Death] bAdaptiveDeaths=1`, `[Balance] bEnabled=1` et `[Muscles] bOnDeath=1` ; conserver les options natives expérimentales à 0 pour le premier essai. [Protocole de validation](docs/validation-v035.md).
 
 ## Compatibilité
 

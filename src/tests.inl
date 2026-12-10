@@ -1358,6 +1358,86 @@ int main()
 		Check(ok&&!legacy.m.stanceObserved&&legacy.m.kneeYield[0]==0.f,"affaissement : ancien controleur inchange",0.f);
 	}
 
+	// 86. Impact local : gravite seule, hauteur et approche descendante.
+	{
+		Check(LandingImpulseScore(-4.f,-4.196f,-9.8f,0.02f,0.f,1.f,3.f)==0.f,
+			"contact : pas de choc en chute libre",0.f);
+		float a=LandingImpulseScore(-4.f,0.f,-9.8f,0.02f,0.f,1.f,3.f);
+		Check(a>0.9f&&LandingImpulseScore(-4.f,0.f,-9.8f,0.02f,0.20f,1.f,3.f)<a,
+			"contact : deceleration basse prioritaire",a);
+		Check(LandingImpulseScore(-4.f,0.f,-9.8f,0.02f,0.5f,1.f,3.f)==0.f&&
+			LandingImpulseScore(2.f,4.f,-9.8f,0.02f,0.f,1.f,3.f)==0.f,
+			"contact : os haut ou mouvement montant refuses",0.f);
+		Check(LandingImpulseScore(-4.f,0.f,-9.8f,0.2f,0.f,1.f,3.f)==0.f,
+			"contact : intervalle discontinu refuse",0.f);
+		Check(LandingBoneRegion("Bip01 L Hand")==LandingRegion::LeftArm&&
+			LandingBoneRegion("Bip01 R Calf")==LandingRegion::RightLeg&&
+			LandingBoneRegion("Bip01 Head")==LandingRegion::Head&&
+			LandingBoneRegion("Bip01 Spine2")==LandingRegion::Torso&&
+			LandingBoneRegion("unknown")==LandingRegion::None,"contact : regions anatomiques",0.f);
+	}
+	// 87. Corps simules : choc local, signatures, option native.
+	{
+		FakeBody f[3];Body b[3];
+		InitBody(f[0],{0,0,0.20f},5.f,1.f);
+		InitBody(f[1],{0,0,0.f},1.f,1.f);
+		InitBody(f[2],{0,0,0.8f},1.f,1.f);
+		b[0]={"Bip01 Spine2",f[0].mem,-1};
+		b[1]={"Bip01 L Hand",f[1].mem,0};b[2]={"Bip01 Head",f[2].mem,0};
+		for(int k=0;k<3;++k) AddLinVel(f[k].mem,{0,0,-4});
+		UInt32 sig=BodySignature(b,3);LandingContact contact={};
+		RememberLanding(contact,b,3,sig,{0,0,-4});
+		At<float>(f[1].mem,hk::kLinVelocity+8)=0.f;
+		At<float>(f[2].mem,hk::kLinVelocity+8)=0.f;
+		At<float>(f[0].mem,hk::kLinVelocity+8)=-3.f;
+		LandingMotion a=MeasureLandingMotion(b,3,0,{0,0,-2.14f});
+		ObserveLanding(contact,b,3,sig,a,{0,0,-9.8f},1.f,0.02f,false,false);
+		Check(a.valid&&contact.region==LandingRegion::LeftArm&&contact.pulse>0.5f,
+			"contact : main basse detectee, tete haute ignoree",contact.pulse);
+		Check(LandingJointScale(contact,LandingRegion::LeftArm)<LandingJointScale(contact,LandingRegion::RightArm),
+			"contact : relachement local asymetrique",LandingJointScale(contact,LandingRegion::LeftArm));
+		LandingContact native={};native.signature=sig;
+		for(int k=0;k<3;++k) {native.sampled[k]=true;native.previousVz[k]=-4.f;}
+		native.comSampled=true;native.previousComVz=-4.f;
+		ObserveLanding(native,b,3,sig,a,{0,0,-9.8f},1.f,0.02f,false,true);
+		Check(native.region==LandingRegion::None&&native.pulse==0.f,
+			"contact : mode natif refuse sans contact",native.pulse);
+		RememberLanding(contact,b,3,sig,{0,0,-2.14f});
+		ObserveLanding(contact,b,3,sig^1u,a,{0,0,-9.8f},1.f,0.02f,false,false);
+		Check(contact.region==LandingRegion::None&&contact.pulse==0.f&&!contact.comSampled,
+			"contact : ancien squelette invalide",contact.pulse);
+	}
+	// 88. Roulade, rebond et extinction musculaire au sol.
+	{
+		LandingMotion a={0.2f,0.f,2.f,4.f,2.f,4.f,0.f,true};
+		float roll=LandingRollDemand(a,1.f,9.8f,true);
+		Check(roll>0.2f&&LandingRollDemand(a,1.f,9.8f,false)==0.f,
+			"roulade : mouvement bas et indice d'appui requis",roll);
+		a.vz=4.f;Check(LandingRollDemand(a,1.f,9.8f,true)==0.f,"roulade : rebond montant libre",0.f);
+		a.vz=0.f;a.height=0.8f;Check(LandingRollDemand(a,1.f,9.8f,true)==0.f,"roulade : pose haute refusee",0.f);
+		GroundRest rest={};
+		Check(GroundResidualWeight(rest,0.f,3.f,0.02f,true,true)==1.f&&
+			GroundResidualWeight(rest,1.5f,3.f,0.02f,true,true)>0.f&&!rest.releasing,
+			"repos : aucune coupure prematuree",0.f);
+		for(int k=0;k<20;++k) GroundResidualWeight(rest,1.96f+k*0.02f,3.f,0.02f,true,true);
+		Check(rest.releasing&&rest.releaseAt>=1.95f,"repos : relachement final apres calme",rest.releaseAt);
+		float releaseAt=rest.releaseAt;
+		Check(GroundResidualWeight(rest,releaseAt+0.12f,3.f,0.02f,false,false)>0.f&&
+			GroundResidualWeight(rest,releaseAt+0.26f,3.f,0.02f,true,false)==0.f&&rest.releasing&&rest.releaseAt==releaseAt,
+			"repos : aucun redemarrage apres rebond",0.f);
+		GroundRest moving={};
+		for(int k=0;k<30;++k) GroundResidualWeight(moving,2.f+k*0.02f,3.f,0.02f,true,false);
+		Check(!moving.releasing&&GroundResidualWeight(moving,3.f,3.f,0.02f,true,false)==0.f,
+			"repos : duree maximale respectee meme en mouvement",0.f);
+		MuscleTask m={};m.landing.pulse=1.f;m.landing.recent=0.4f;
+		m.floorRest.releasing=true;m.floorRest.releaseAt=2.f;m.floorRest.quiet=0.4f;
+		m.floor.entered=true;m.floor.started=1.f;m.duration=4.f;m.floorBlend=0.8f;
+		ResetMotionObservations(m,1000);
+		Check(m.landing.pulse==0.f&&m.floorBlend==0.f&&m.floorRest.quiet==0.f&&m.floorRest.releasing&&
+			m.floorRest.releaseAt==2.f&&m.floor.entered&&m.duration==4.f,
+			"repos : recalage sans nouvelle duree",0.f);
+	}
+
 	// Pour information (pas un test) : ce qu'il fait selon la force de la poussee, sur 5 secondes
 	printf("\nPoussee (x h0/T0)  ->  resultat sur 5 s\n");
 	for (float push : {0.1f, 0.2f, 0.4f, 0.6f, 0.9f, 1.3f, 1.8f})

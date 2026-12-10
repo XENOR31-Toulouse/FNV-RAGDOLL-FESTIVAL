@@ -19,8 +19,8 @@
 
 namespace
 {
-	constexpr UInt32 kPluginVersion = 34;            // pour xNVSE : entier qui augmente a chaque version publiee
-	constexpr const char* kVersionName = "0.34.0-alpha"; // pour les joueurs : version du paquet
+	constexpr UInt32 kPluginVersion = 35;            // pour xNVSE : entier qui augmente a chaque version publiee
+	constexpr const char* kVersionName = "0.35.0-alpha"; // pour les joueurs : version du paquet
 	constexpr const char* kPluginName = "NVReactiveRagdoll";
 
 	PluginHandle g_handle = 0xFFFFFFFF;
@@ -1040,6 +1040,22 @@ namespace
 			previous=v; mass=total; sampled=true;
 		}
 	};
+	// Observations locales : aucun pointeur natif conserve entre images.
+	enum class LandingRegion { None, Head, Torso, LeftArm, RightArm, LeftLeg, RightLeg };
+	struct LandingContact
+	{
+		float previousVz[kMaxBodies];
+		bool sampled[kMaxBodies],comSampled;
+		float previousComVz;
+		UInt32 signature;
+		LandingRegion region;
+		float pulse,recent,roll;
+	};
+	struct GroundRest
+	{
+		float quiet,releaseAt;
+		bool releasing;
+	};
 	// Observation cinematique des pattes sans acces aux contacts natifs.
 	// La stabilite verticale est seulement un indice d'appui, pas une preuve.
 	struct FootObservation
@@ -1168,6 +1184,8 @@ namespace
 		float kneeYield[2]; // relachement local, pas une mesure d'angle articulaire
 		float stanceVital;
 		bool stanceObserved,stanceInterrupted;
+		LandingContact landing;
+		GroundRest floorRest;
 	};
 	constexpr int kMaxMuscles = 24;
 	SInt32 KnockedState(void* actorRef); // plus bas
@@ -1602,7 +1620,7 @@ namespace
 					float cut=remaining-left;
 					m.death.upTime-=cut;m.duration-=cut;
 				}
-				if(adaptive) {m.reflex.sampled=false;m.reflex.pulse=0.f;}
+				if(adaptive) {m.reflex.sampled=false;m.reflex.pulse=0.f;m.landing={};m.floorRest.quiet=0.f;}
 				const char* nm = b[i].name ? b[i].name : "";
 				int side = SideOf(nm);
 				const char* what = "tronc : il se plie";
@@ -1850,6 +1868,137 @@ namespace
 		{
 			return false;
 		}
+	}
+
+	// Classer une region plausible via le ralentissement vertical d'un os bas.
+	// Ni normale, ni point de contact, ni impulsion externe synthetique.
+	LandingRegion LandingBoneRegion(const char* name)
+	{
+		if(!name) return LandingRegion::None;
+		if(strstr(name,"Head")||strstr(name,"Neck")) return LandingRegion::Head;
+		int side=SideOf(name);
+		if(side>=0&&IsArmBone(name)) return side?LandingRegion::RightArm:LandingRegion::LeftArm;
+		if(side>=0&&IsLegBone(name)) return side?LandingRegion::RightLeg:LandingRegion::LeftLeg;
+		if(strstr(name,"Pelvis")||strstr(name,"Spine")||strstr(name,"Chest")) return LandingRegion::Torso;
+		return LandingRegion::None;
+	}
+	float LandingImpulseScore(float previousVz,float currentVz,float gravityZ,float dt,float gap,float h,float scale)
+	{
+		if(!std::isfinite(previousVz)||!std::isfinite(currentVz)||!std::isfinite(gravityZ)||
+			!std::isfinite(gap)||!std::isfinite(h)||!std::isfinite(scale)||!(dt>0.f&&dt<=0.08f&&h>0.f&&scale>0.f)||
+			gap<0.f||gap>0.25f*h||previousVz>=-0.22f*scale) return 0.f;
+		float excess=currentVz-previousVz-gravityZ*dt;
+		if(!std::isfinite(excess)||excess<=0.18f*scale) return 0.f;
+		return Unit(excess/scale)*(1.f-0.5f*Unit(gap/(0.25f*h)));
+	}
+	struct LandingMotion
+	{
+		float height,low,speed,spin,peakSpeed,peakSpin,vz;
+		bool valid;
+	};
+	LandingMotion MeasureLandingMotion(const Body* b,int n,int chest,V3 comVelocity)
+	{
+		LandingMotion a={};
+		if(n<=0||n>kMaxBodies||chest<0||chest>=n||!Dyn(b,chest)||!Finite(comVelocity)) return a;
+		V3 center=BodyCenter(b[chest].rb);
+		if(!Finite(center)) return a;
+		a.low=center.z;
+		a.speed=Len(V3{comVelocity.x,comVelocity.y,0.f});a.vz=comVelocity.z;
+		a.spin=Len(Load3(b[chest].rb,hk::kAngVelocity));
+		if(!std::isfinite(a.speed)||!std::isfinite(a.spin)) return {};
+		for(int k=0;k<n;++k)
+		{
+			if(!Dyn(b,k)) continue;
+			V3 p=BodyCenter(b[k].rb);
+			float speed=Len(Load3(b[k].rb,hk::kLinVelocity)),spin=Len(Load3(b[k].rb,hk::kAngVelocity));
+			if(!Finite(p)||!std::isfinite(speed)||!std::isfinite(spin)) return {};
+			a.low=fminf(a.low,p.z);a.peakSpeed=fmaxf(a.peakSpeed,speed);a.peakSpin=fmaxf(a.peakSpin,spin);
+		}
+		a.height=center.z-a.low;a.valid=std::isfinite(a.height);return a;
+	}
+	void RememberLanding(LandingContact& contact,const Body* b,int n,UInt32 signature,V3 comVelocity)
+	{
+		if(n<=0||n>kMaxBodies||!Finite(comVelocity)) {contact={};return;}
+		if(contact.signature!=signature) {contact={};contact.signature=signature;}
+		for(int k=0;k<n;++k)
+		{
+			bool dynamic=Dyn(b,k);
+			float vz=dynamic?Load3(b[k].rb,hk::kLinVelocity).z:0.f;
+			contact.sampled[k]=dynamic&&std::isfinite(vz);
+			contact.previousVz[k]=contact.sampled[k]?vz:0.f;
+		}
+		for(int k=n;k<kMaxBodies;++k) contact.sampled[k]=false;
+		contact.previousComVz=comVelocity.z;contact.comSampled=true;
+	}
+	float LandingRollDemand(const LandingMotion& a,float h,float g,bool evidence)
+	{
+		if(!a.valid||!evidence||!std::isfinite(h)||!std::isfinite(g)||!(h>0.f&&g>0.f)) return 0.f;
+		float scale=sqrtf(h*g),t0=sqrtf(h/g);
+		if(a.height>=0.60f*h||fabsf(a.vz)>0.40f*scale) return 0.f;
+		float slide=Unit((a.speed/scale-0.20f)/0.60f);
+		float spin=Unit((a.spin*t0-0.80f)/2.f);
+		return fmaxf(slide,spin);
+	}
+	void ObserveLanding(LandingContact& c,const Body* b,int n,UInt32 signature,const LandingMotion& a,
+		V3 gravity,float h,float dt,bool nativeSupport,bool requireNative)
+	{
+		float g=Len(gravity);
+		if(!a.valid||n<=0||n>kMaxBodies||!std::isfinite(h)||!std::isfinite(g)||
+			!(h>0.f&&g>0.f&&dt>0.f&&dt<=0.08f)||gravity.z>=-0.5f*g)
+		{c={};return;}
+		if(c.signature!=signature) {c={};c.signature=signature;}
+		c.pulse=fmaxf(0.f,c.pulse-dt/0.28f);c.recent=fmaxf(0.f,c.recent-dt);
+		if(c.pulse<=0.f) c.region=LandingRegion::None;
+		float scale=sqrtf(h*g);
+		float delta=a.vz-c.previousComVz;
+		bool braking=c.comSampled&&c.previousComVz<-0.12f*scale&&delta-gravity.z*dt>0.045f*scale;
+		bool stable=c.comSampled&&fabsf(delta)/dt<0.65f*g;
+		float best=0.f;LandingRegion region=LandingRegion::None;
+		if(c.comSampled&&c.previousComVz<-0.12f*scale&&(braking||requireNative))
+		{
+			for(int k=0;k<n;++k)
+			{
+				if(!c.sampled[k]||!Dyn(b,k)) continue;
+				LandingRegion type=LandingBoneRegion(b[k].name);
+				if(type==LandingRegion::None) continue;
+				float score=LandingImpulseScore(c.previousVz[k],Load3(b[k].rb,hk::kLinVelocity).z,gravity.z,dt,
+					BodyCenter(b[k].rb).z-a.low,h,scale);
+				if(score<=best) continue;
+				if(requireNative&&!HasSupportContact(b,n,b[k].rb)) continue;
+				best=score;region=type;
+			}
+		}
+		if(region!=LandingRegion::None)
+		{
+			c.recent=0.45f;
+			float pulse=Unit(0.30f+best);
+			if(pulse>=c.pulse) {c.region=region;c.pulse=pulse;}
+		}
+		bool evidence=requireNative?(nativeSupport||region!=LandingRegion::None):(stable||c.recent>0.f);
+		float target=LandingRollDemand(a,h,g,evidence);
+		if(a.vz>0.40f*scale) c.roll=0.f; // vrai rebond montant
+		else c.roll=Unit(c.roll+(target-c.roll)*(1.f-expf(-12.f*dt)));
+	}
+	float LandingJointScale(const LandingContact& c,LandingRegion region)
+	{
+		float local=c.region!=LandingRegion::None&&c.region==region?0.55f*Unit(c.pulse):0.f;
+		return (1.f-local)*(1.f-0.35f*Unit(c.roll));
+	}
+	float GroundResidualWeight(GroundRest& rest,float elapsed,float duration,float dt,bool active,bool quiet)
+	{
+		if(!std::isfinite(elapsed)||!std::isfinite(duration)||!std::isfinite(dt)||
+			elapsed<0.f||duration<=0.f||elapsed>=duration) return 0.f;
+		rest.quiet=active&&quiet?fminf(0.5f,rest.quiet+fmaxf(0.f,dt)):0.f;
+		if(!rest.releasing&&elapsed>=0.65f*duration&&rest.quiet>=0.35f)
+		{rest.releasing=true;rest.releaseAt=elapsed;}
+		float u=Unit(elapsed/duration);
+		float weight=1.f-u*u*(3.f-2.f*u);
+		if(rest.releasing)
+		{
+			float v=Unit((elapsed-rest.releaseAt)/0.25f);
+			weight*=1.f-v*v*(3.f-2.f*v);
+		}
+		return Unit(weight);
 	}
 
 	// Raycast vertical dans les unites Havok. Structure et appel repris de JIP LN NVSE
@@ -2149,6 +2298,7 @@ namespace
 	void ResetMotionObservations(MuscleTask& m,DWORD now)
 	{
 		m.reflex=FallReflex{};
+		m.landing={};m.floorRest.quiet=0.f;m.floorBlend=0.f;
 		m.floor.quiet=m.floor.unstable=0.f;m.floor.sampled=m.floor.active=false;
 		m.stepFoot=-1;m.stepAnchor={};m.lastStepEnd=now;m.nextStepProbe=now+120;
 		m.airTime=0.f;m.recoveryStable=0.f;
@@ -3626,11 +3776,11 @@ namespace
 		float standT = (m.dying || m.liveBalance) ? m.death.upTime : 0.f;
 		bool legs = (m.dying || m.liveBalance) && m.h0 > 0.f && humanoid; // humain mort debout : modele de jambes, chute mesuree
 		bool adaptiveReflex=(m.dying||(!m.nativeTask&&knocked>0))&&g_cfg.adaptiveDeaths&&humanoid&&!m.death.element&&!m.death.explosion;
-		V3 observed={}; float observedMass=0.f;
+		V3 observed={}; float observedMass=0.f;bool observedValid=false;
 		if(adaptiveReflex)
 		{
 			if(!(m.bodyScale>0.f)) CaptureLimbLengths(m,b,n);
-			if(CenterVelocity(b,n,observed,observedMass))
+			if((observedValid=CenterVelocity(b,n,observed,observedMass)))
 				m.reflex.Observe(observed,observedMass,GravityOf(b[chest].rb),m.bodyScale,observationDt,age>=standT&&!m.floor.entered);
 			else m.reflex=FallReflex{};
 		}
@@ -3648,6 +3798,20 @@ namespace
 			if (Len(v) > 0.15f * m.h0 / T0) m.fallDir = Norm(v);
 			else if (Len(lean) > 0.05f * m.h0) m.fallDir = Norm(lean);
 		}
+		// Mesure avant les propres impulsions de cette image.
+		bool landingActive=m.dying&&adaptiveReflex&&age>=standT;
+		float landingH=m.h0>0.f?m.h0:m.bodyScale;
+		V3 landingGravity=landingActive?GravityOf(b[chest].rb):V3{};
+		float landingG=Len(landingGravity);
+		LandingMotion landingMotion=landingActive&&observedValid?MeasureLandingMotion(b,n,chest,observed):LandingMotion{};
+		bool landingSupport=landingActive&&g_cfg.terrainAware&&(HasSupportContact(b,n,b[chest].rb)||
+			(pelvis>=0&&HasSupportContact(b,n,b[pelvis].rb)));
+		if(landingActive&&landingMotion.valid&&landingH>0.f&&landingG>0.f&&landingGravity.z<-0.5f*landingG)
+		{
+			ObserveLanding(m.landing,b,n,skeletonSignature,landingMotion,landingGravity,landingH,observationDt,landingSupport,g_cfg.terrainAware);
+			RememberLanding(m.landing,b,n,skeletonSignature,observed);
+		}
+		else m.landing={};
 		// Les morts adaptatives ne passent au sol que si la posture et la vitesse le permettent.
 		bool adaptiveFloor=m.dying&&m.death.writhe&&g_cfg.adaptiveDeaths&&!m.death.element&&!m.death.explosion;
 		bool floorActive=false;
@@ -3663,7 +3827,7 @@ namespace
 				if(std::isfinite(z)&&z<low) low=z;
 			}
 			// Les contacts natifs ne sont lus que si le joueur active TerrainAware.
-			bool support=g_cfg.terrainAware&&(HasSupportContact(b,n,b[chest].rb)||(pelvis>=0&&HasSupportContact(b,n,b[pelvis].rb)));
+			bool support=landingActive?landingSupport:g_cfg.terrainAware&&(HasSupportContact(b,n,b[chest].rb)||(pelvis>=0&&HasSupportContact(b,n,b[pelvis].rb)));
 			floorActive=m.floor.Observe(observationDt,h,Len(GravityOf(b[chest].rb)),c.z-low,Len(v),
 				Len(Load3(b[chest].rb,hk::kAngVelocity)),v.z,support,g_cfg.terrainAware);
 			if(!m.floor.entered)
@@ -3707,7 +3871,26 @@ namespace
 		}
 		else strength = g_cfg.writheStrength * (1.f - (age - fallEnd) / (g_cfg.writheTime > 0.f ? g_cfg.writheTime : 1.f));
 		strength=Unit(strength);
-		if(airborneAfterFloor||(!m.dying&&strength<=0.f)) return true;
+		if(landingActive&&adaptiveFloor&&m.floor.entered)
+		{
+			float scale=sqrtf(fmaxf(0.f,landingH*landingG));
+			float t0=landingG>0.f?sqrtf(fmaxf(0.f,landingH)/landingG):0.f;
+			bool quiet=landingMotion.valid&&scale>0.f&&t0>0.f&&
+				landingMotion.peakSpeed<0.12f*scale&&landingMotion.peakSpin*t0<0.65f;
+			float residual=GroundResidualWeight(m.floorRest,age-m.floor.started,g_cfg.writheTime,observationDt,floorActive,quiet);
+			if(residual<=0.f) return false;
+			if(writhing) strength=Unit(g_cfg.writheStrength)*residual;
+		}
+		if(landingActive&&!writhing) strength*=1.f-0.65f*Unit(m.landing.roll);
+		if(airborneAfterFloor)
+		{
+			m.floorBlend=0.f;
+			m.floorTargetInitialized[0]=m.floorTargetInitialized[1]=false;
+			for(int side=0;side<2;++side) if(m.grip[side].other) ReleaseGrip(m.grip[side],now);
+			return true; // pas de gestes residuels, ni reprise de leur minuterie
+		}
+		if(!m.dying&&strength<=0.f) return true;
+		if(landingActive&&writhing&&strength<=1e-5f) return false;
 		bool fatigueActive=m.dying&&g_cfg.adaptiveDeaths&&humanoid&&!m.death.element&&!m.death.explosion;
 		if(fatigueActive)
 		{
@@ -4096,6 +4279,11 @@ namespace
 					JointAuthority release=StanceLegAuthority(m.stanceVital,LegCapacity(m,side),m.kneeYield[side]);
 					authority.spring*=release.spring;authority.damping*=release.damping;
 				}
+				if(landingActive&&!upright&&!writhing)
+				{
+					float contact=LandingJointScale(m.landing,LandingBoneRegion(nm));
+					authority.spring*=contact;authority.damping*=contact;
+				}
 				mul*=authority.spring;
 				if(fatigueActive) mul*=FatigueAvailability(m.jointFatigue[k]);
 				if (flinch && !leg && !arm && !headPart) mul *= 0.15f;         // une balle dans le tronc : le dos se plie
@@ -4127,6 +4315,7 @@ namespace
 					int side=SideOf(nm);
 					if(side>=0) damp*=StanceLegAuthority(m.stanceVital,LegCapacity(m,side),m.kneeYield[side]).damping;
 				}
+				if(landingActive&&!upright&&!writhing) damp*=LandingJointScale(m.landing,LandingBoneRegion(nm));
 				if(fatigueActive) damp*=FatigueAvailability(m.jointFatigue[k]);
 				if (damp > 0.9f) damp = 0.9f;
 				damp = 1.f - powf(1.f - damp, dt * 60.f); // reglage donne pour 60 images/s, meme effet a tout framerate
@@ -4200,7 +4389,8 @@ namespace
 					int knee=FindBody(b,n,s?"Bip01 R Calf":"Bip01 L Calf");
 					int foot=FindBody(b,n,s?"Bip01 R Foot":"Bip01 L Foot");
 					V3 pole=frame.anterior+frame.right*(s?0.12f:-0.12f);
-					GuideBend(b,root,knee,foot,pole,m.legSegments[s],strength*LegCapacity(m,s),dt,touched);
+					float contact=landingActive?LandingJointScale(m.landing,s?LandingRegion::RightLeg:LandingRegion::LeftLeg):1.f;
+					GuideBend(b,root,knee,foot,pole,m.legSegments[s],strength*LegCapacity(m,s)*contact,dt,touched);
 				}
 			}
 		}
@@ -4287,6 +4477,14 @@ namespace
 			if(protecting&&frame.valid&&m.reach>0.f)
 			{
 				V3 guard=DirectionalGuard(sh,headPos,frame,direction,s,m.reach,m.reflex.pulse);
+				if(landingActive)
+				{
+					float tuck=0.45f*Unit(m.landing.roll);
+					if(m.landing.region==LandingRegion::Head) tuck=fmaxf(tuck,0.65f*Unit(m.landing.pulse));
+					V3 close=headPos-sh+frame.right*((s?1.f:-1.f)*0.20f*m.reach);
+					close.z=fmaxf(close.z,-0.12f*m.reach);
+					guard=guard*(1.f-tuck)+(sh+LimitOffset(close,0.75f*m.reach))*tuck;
+				}
 				bool guardingWound=wound>=0&&s==m.death.grabHand;
 				float risk=Unit(Len(observedMass>0.f?observed:Load3(b[chest].rb,hk::kLinVelocity))/
 					fmaxf(0.001f,sqrtf(m.bodyScale*Len(GravityOf(b[chest].rb))))+m.reflex.pulse);
@@ -4300,7 +4498,8 @@ namespace
 				target=sh+m.guardOffset[s];
 				int elbow=FindBody(b,n,s?"Bip01 R Forearm":"Bip01 L Forearm");
 				V3 pole=frame.right*(s?0.7f:-0.7f)-frame.anterior*0.25f+V3{0,0,-0.5f};
-				GuideBend(b,shoulder,elbow,hand,pole,m.armSegments[s],strength*ArmCapacity(m,s)*mix*m.protectionBlend,dt,touched);
+				float contact=landingActive?LandingJointScale(m.landing,s?LandingRegion::RightArm:LandingRegion::LeftArm):1.f;
+				GuideBend(b,shoulder,elbow,hand,pole,m.armSegments[s],strength*ArmCapacity(m,s)*mix*m.protectionBlend*contact,dt,touched);
 			}
 			if (g_cfg.terrainAware && g_cfg.braceEnvironment && !writhing && elem == kElem_None
 				&& !(wound >= 0 && s == m.death.grabHand) && (!upright || m.imbalance > 0.3f))
@@ -4341,6 +4540,7 @@ namespace
 			V3 reachVec=target-sh; float targetDist=Len(reachVec);
 			if(!Finite(target)||!std::isfinite(targetDist)||!(m.reach>0.f)) continue;
 			if(targetDist>m.reach) target=sh+reachVec*(m.reach/targetDist);
+			if(landingActive&&!upright&&!writhing) pull*=LandingJointScale(m.landing,s?LandingRegion::RightArm:LandingRegion::LeftArm);
 			if(fatigueActive) PullAdaptiveLimb(b,hand,chest,target,pull*ArmCapacity(m,s),dt,m.reach);
 			else PullHand(b,hand,chest,target,pull*m.armPower[s],dt);
 			touched[hand] = touched[chest] = true;
@@ -4371,6 +4571,12 @@ namespace
 		for (int k = 0; k < n; ++k)
 			if (touched[k]) Wake(b[k].rb);
 		if(adaptiveFloor) m.floor.RememberVelocity(Load3(b[chest].rb,hk::kLinVelocity).z);
+		if(landingActive&&landingMotion.valid&&landingH>0.f&&landingG>0.f&&landingGravity.z<-0.5f*landingG)
+		{
+			V3 v;float mass;
+			if(CenterVelocity(b,n,v,mass)) RememberLanding(m.landing,b,n,skeletonSignature,v);
+			else m.landing={};
+		}
 		if(upright&&!humanoid&&g_cfg.adaptiveDeaths&&!(g_cfg.creatureSupport&&g_cfg.terrainAware)) RememberCreatureVelocities(m,b,n);
 		// Comparer au prochain pas la vitesse apres nos propres impulsions, pas avant.
 		if(adaptiveReflex&&m.reflex.sampled)

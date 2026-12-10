@@ -27,6 +27,9 @@ jobs:
       - name: Build and package DLL
         shell: cmd
         run: call package.cmd
+      - name: Validate installable package
+        shell: pwsh
+        run: python tools/validate_package.py
       - name: Upload mod ZIP
         uses: actions/upload-artifact@v4
         with:
