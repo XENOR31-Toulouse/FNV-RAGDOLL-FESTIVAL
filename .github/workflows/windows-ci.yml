@@ -1,0 +1,36 @@
+name: Windows x86 build and tests
+on:
+  push:
+    branches: [main, euphoria-physics-v0.9]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: windows-2022
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Validate MCM generator
+        shell: pwsh
+        run: |
+          Copy-Item data/MCM/NVReactiveRagdoll.json "$env:RUNNER_TEMP/rr-menu.json"
+          python tools/make_mcm.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -c "import json,os,pathlib; a=json.loads((pathlib.Path(os.environ['RUNNER_TEMP'])/'rr-menu.json').read_text(encoding='utf-8')); b=json.loads(pathlib.Path('data/MCM/NVReactiveRagdoll.json').read_text(encoding='utf-8')); assert a==b, 'Generated menu is stale'"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Run C++ regression tests (MSVC x86)
+        shell: cmd
+        run: call test.cmd
+      - name: Build and package DLL
+        shell: cmd
+        run: call package.cmd
+      - name: Upload mod ZIP
+        uses: actions/upload-artifact@v4
+        with:
+          name: NVReactiveRagdoll-Windows-x86
+          path: dist/NVReactiveRagdoll-*.zip
+          if-no-files-found: error
+          retention-days: 14
