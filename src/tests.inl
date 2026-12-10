@@ -343,7 +343,7 @@ int main()
 		Check(fabsf(p.Advance(&w,1.02f)-0.02f)<1e-5f,"PSI : avance de simulation",0.02f);
 		Check(p.Advance(&w,0.1f)<0.f,"PSI : recul/recalage",-1.f);
 		Check(p.Advance(&w2,1.f)<0.f,"PSI : changement de monde",-1.f);
-		Check(p.Advance(&w2,1.1f)<=0.05f,"PSI : delta plafonne",0.05f);
+		Check(p.Advance(&w2,1.1f)<0.f,"PSI : intervalle trop long recalibre",-1.f);
 	}
 	// 20. accroche souple : force limitee, casse en cas d'etirement ou de surcharge.
 	{
@@ -1045,6 +1045,38 @@ int main()
 		Check(GateRecovery(RecoveryStage::Wait,false,0.04f,stable)==RecoveryStage::Wait&&stable==0.f,
 			"relever : perte appui remet le compteur a zero",stable);
 		Check(GateRecovery(RecoveryStage::Tuck,false,0.04f,stable)==RecoveryStage::Tuck,"relever : preparation sans soulever le tronc",0.f);
+	}
+
+	// 70. cadence et invalidation des observations apres un saut de temps.
+	{
+		ReactionClock clock;
+		clock.Advance(0.10f,false);
+		Check(clock.discontinuity&&clock.dt==0.05f,"horloge : intervalle reel signale",clock.dt);
+		clock.Advance(0.016f,false);
+		Check(!clock.discontinuity,"horloge : reprise normale",clock.dt);
+		clock.Advance(1.f,true);
+		Check(!clock.discontinuity&&clock.dt==0.f,"horloge : pause distincte du blocage",0.f);
+		PsiSample p={};int world=0;
+		p.Advance(&world,1.f);
+		Check(p.Advance(&world,1.20f)<0.f&&p.initialized,"PSI : aucun rattrapage artificiel",-1.f);
+		Check(fabsf(p.Advance(&world,1.22f)-0.02f)<1e-5f,"PSI : reprise apres recalage",0.02f);
+		Check(p.Advance(nullptr,1.22f)<0.f&&!p.initialized,"PSI : monde disparu invalide le cache",0.f);
+		Check(p.Advance(&world,1.23f)<0.f,"PSI : retour au meme monde reinitialise",-1.f);
+		MuscleTask m={};m.floor.entered=m.floor.active=m.floor.sampled=true;m.floor.started=1.5f;
+		m.duration=4.f;m.reflex.sampled=true;m.stepFoot=0;m.stepAnchor.surface=reinterpret_cast<UInt8*>(&world);
+		m.grip[0].other=reinterpret_cast<UInt8*>(&world);m.recoveryStable=0.15f;m.braceValid[0]=true;
+		ResetMotionObservations(m,1000);
+		Check(!m.floor.active&&!m.floor.sampled&&m.floor.entered&&m.floor.started==1.5f&&m.duration==4.f,
+			"horloge : reprise sans rallonger la mort",m.duration);
+		Check(!m.reflex.sampled&&m.stepFoot==-1&&!m.stepAnchor.surface&&!m.grip[0].other&&!m.braceValid[0]&&m.recoveryStable==0.f,
+			"horloge : anciennes ancres et observations oubliees",0.f);
+	}
+	// 71. budget de predictions optionnelles.
+	{
+		unsigned budget=PredictionBudget(24);
+		Check(budget==8&&PredictionBudget(2)==2&&PredictionBudget(0)==0,"budget : maximum huit predictions par image",float(budget));
+		int used=0;for(int i=0;i<24;++i) if(TakePredictionBudget(budget)) ++used;
+		Check(used==8&&budget==0&&!TakePredictionBudget(budget),"budget : aucun depassement",float(used));
 	}
 
 	// Pour information (pas un test) : ce qu'il fait selon la force de la poussee, sur 5 secondes

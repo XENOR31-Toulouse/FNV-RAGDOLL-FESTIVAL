@@ -19,8 +19,8 @@
 
 namespace
 {
-	constexpr UInt32 kPluginVersion = 29;            // pour xNVSE : entier qui augmente a chaque version publiee
-	constexpr const char* kVersionName = "0.29.0-alpha"; // pour les joueurs : version du paquet
+	constexpr UInt32 kPluginVersion = 30;            // pour xNVSE : entier qui augmente a chaque version publiee
+	constexpr const char* kVersionName = "0.30.0-alpha"; // pour les joueurs : version du paquet
 	constexpr const char* kPluginName = "NVReactiveRagdoll";
 
 	PluginHandle g_handle = 0xFFFFFFFF;
@@ -452,10 +452,12 @@ namespace
 	struct ReactionClock
 	{
 		double ms = 10000.0; // 0 est reserve aux timers inactifs
-		float dt = 0.f;
-		void Advance(float seconds, bool paused)
+		float dt=0.f;
+		bool discontinuity=false;
+		void Advance(float seconds,bool paused)
 		{
-			dt = !paused && std::isfinite(seconds) && seconds > 0.f ? (seconds > 0.05f ? 0.05f : seconds) : 0.f;
+			discontinuity=!paused&&std::isfinite(seconds)&&seconds>0.05001f;
+			dt=!paused&&std::isfinite(seconds)&&seconds>0.f?fminf(0.05f,seconds):0.f;
 			ms += double(dt) * 1000.0;
 		}
 		DWORD Now() const { return static_cast<DWORD>(static_cast<std::uint64_t>(ms)); }
@@ -941,13 +943,13 @@ namespace
 		// 0 = aucune avance, -1 = nouveau monde, horloge invalide ou recalage.
 		float Advance(const void* w, float time)
 		{
-			if (!w || !std::isfinite(time)) { initialized = false; return -1.f; }
-			if (!initialized || world != w || time < last || time-last > 0.25f)
-			{ world=w; last=time; initialized=true; return -1.f; }
+			if(!w||!std::isfinite(time)||time<0.f) {*this=PsiSample{};return -1.f;}
+			if(!initialized||world!=w||time<last||time-last>0.05001f)
+			{world=w;last=time;initialized=true;return -1.f;}
 			float dt=time-last;
-			if (dt < 0.00001f) return 0.f;
+			if(dt<0.00001f) return 0.f;
 			last=time;
-			return dt > 0.05f ? 0.05f : dt;
+			return fminf(0.05f,dt);
 		}
 	};
 
@@ -1821,10 +1823,24 @@ namespace
 	// Experimental : le filtre et la validite du cdBody doivent etre confirmes dans FalloutNV.exe.
 	struct PerfCounters
 	{
-		unsigned rays=0, updates=0, frames=0, maxActors=0;
+		unsigned rays=0,updates=0,frames=0,maxActors=0;
+		unsigned psiAdvance=0,psiWait=0,psiReset=0,gapSkips=0,predictionSkipped=0;
+		float psiSeconds=0.f,psiMax=0.f;
 		double ms=0.0, peak=0.0;
 		DWORD started=0;
 	} g_perf;
+	// Budget uniquement pour les predictions facultatives, jamais pour la
+	// confirmation d'un appui ou d'un contact. Rotation des acteurs par image.
+	unsigned g_predictionBudget=0;
+	unsigned PredictionBudget(unsigned actors)
+	{
+		return actors?actors<=8?actors:8u:0u;
+	}
+	bool TakePredictionBudget(unsigned& remaining)
+	{
+		if(!remaining) return false;
+		--remaining;return true;
+	}
 	// Ne pas confondre absence de collision signalee, obstacle filtre et requete invalide.
 	// Seul Clear autorise la trajectoire horizontale du pas.
 	enum class RayState { Unavailable, Clear, Obstacle, Surface };
@@ -2093,16 +2109,47 @@ namespace
 		return true;
 	}
 
-	float SamplePhysicsDelta(MuscleTask& m,UInt8* rb)
+	// Un intervalle inconnu invalide les differences de vitesse et les ancres.
+	// Ne pas relancer la duree des gestes au sol ni la reaction de mort.
+	void ResetMotionObservations(MuscleTask& m,DWORD now)
+	{
+		m.reflex=FallReflex{};
+		m.floor.quiet=m.floor.unstable=0.f;m.floor.sampled=m.floor.active=false;
+		m.stepFoot=-1;m.stepAnchor={};m.lastStepEnd=now;m.nextStepProbe=now+120;
+		m.airTime=0.f;m.recoveryStable=0.f;
+		m.creatureProbeTime=0.f;
+		memset(m.creatureObservation,0,sizeof(m.creatureObservation));
+		m.predictedImpactValid=false;m.nextImpactProbe=0;
+		for(int s=0;s<2;++s)
+		{
+			m.balanceGrounded[s]=false;m.braceValid[s]=false;m.braceObject[s]=nullptr;m.braceCheck[s]=0;
+			m.guardInitialized[s]=false;m.floorTargetInitialized[s]=false;
+			if(m.grip[s].other) ReleaseGrip(m.grip[s],now);
+		}
+	}
+	float ReadPhysicsDelta(PsiSample& sample,UInt8* rb)
 	{
 		__try
 		{
-			void* world=At<void*>(rb,hkworld::kWorldOfObject);
-			void* sim=world ? At<void*>(world,nativephysics::kWorldSimulation) : nullptr;
-			if (!sim || At<void*>(sim,nativephysics::kSimulationWorld)!=world) return -1.f;
-			return m.psi.Advance(world,At<float>(sim,nativephysics::kSimulationPsiTime));
+			void* world=rb?At<void*>(rb,hkworld::kWorldOfObject):nullptr;
+			void* sim=world?At<void*>(world,nativephysics::kWorldSimulation):nullptr;
+			if(!sim||At<void*>(sim,nativephysics::kSimulationWorld)!=world)
+			{sample=PsiSample{};return -1.f;}
+			return sample.Advance(world,At<float>(sim,nativephysics::kSimulationPsiTime));
 		}
-		__except(EXCEPTION_EXECUTE_HANDLER) { m.psi.initialized=false; return -1.f; }
+		__except(EXCEPTION_EXECUTE_HANDLER) {sample=PsiSample{};return -1.f;}
+	}
+	float SamplePhysicsDelta(MuscleTask& m,UInt8* rb)
+	{
+		float dt=ReadPhysicsDelta(m.psi,rb);
+		if(dt<0.f) ResetMotionObservations(m,ReactionNow());
+		if(g_cfg.performanceLog)
+		{
+			if(dt<0.f) ++g_perf.psiReset;
+			else if(dt==0.f) ++g_perf.psiWait;
+			else {++g_perf.psiAdvance;g_perf.psiSeconds+=dt;g_perf.psiMax=fmaxf(g_perf.psiMax,dt);}
+		}
+		return dt;
 	}
 
 	// Conserve la hauteur du centre du pied au-dessus de la surface ; refuse les marches
@@ -3200,7 +3247,15 @@ namespace
 		float dt = (now - m.last) / 1000.f;
 		m.last = now;
 		if (dt <= 0.f) return true;
-		if (dt > 0.05f) dt = 0.05f;
+		if(dt>0.05f) dt=0.05f;
+		if(g_clock.discontinuity)
+		{
+			m.psi=PsiSample{};ResetMotionObservations(m,now);
+			if(g_cfg.performanceLog) ++g_perf.gapSkips;
+			return true;
+		}
+		if(!g_cfg.havokClock&&m.psi.initialized)
+		{m.psi=PsiSample{};ResetMotionObservations(m,now);}
 
 		Body b[kMaxBodies];
 		int n = CollectBodies(m.ref, b);
@@ -3682,9 +3737,14 @@ namespace
 		{
 			if(!m.nextImpactProbe||now>=m.nextImpactProbe)
 			{
-				m.nextImpactProbe=now+100;
-				m.predictedImpactValid=PredictImpact(b,n,b[chest].rb,chestPos,
-					Load3(b[chest].rb,hk::kLinVelocity),GravityOf(b[chest].rb),m.bodyScale,m.predictedImpact);
+				m.predictedImpactValid=false;
+				if(TakePredictionBudget(g_predictionBudget))
+				{
+					m.nextImpactProbe=now+100;
+					m.predictedImpactValid=PredictImpact(b,n,b[chest].rb,chestPos,
+						Load3(b[chest].rb,hk::kLinVelocity),GravityOf(b[chest].rb),m.bodyScale,m.predictedImpact);
+				}
+				else if(g_cfg.performanceLog) ++g_perf.predictionSkipped;
 			}
 		}
 		else {m.predictedImpactValid=false;m.nextImpactProbe=0;}
@@ -3889,16 +3949,20 @@ namespace
 		bool profile=g_cfg.performanceLog&&QueryPerformanceFrequency(&freq)&&QueryPerformanceCounter(&begin);
 		if(profile&&!g_perf.started) g_perf.started=GetTickCount();
 		unsigned actors=0;
-		for(MuscleTask& m:g_muscles)
+		for(const MuscleTask& m:g_muscles) if(m.refID) ++actors;
+		g_predictionBudget=PredictionBudget(actors);
+		static unsigned first=0;
+		for(unsigned i=0;i<kMaxMuscles;++i)
 		{
+			MuscleTask& m=g_muscles[(first+i)%kMaxMuscles];
 			if(!m.refID) continue;
-			++actors;
 			if(!SafeUpdateMuscle(m,now))
 			{
 				if(g_cfg.verbose) Log("Muscles de %08X : fin apres %lu ms",m.refID,now-m.start);
 				m.refID=0;
 			}
 		}
+		first=(first+1)%kMaxMuscles;
 		if(profile&&QueryPerformanceCounter(&end))
 		{
 			double ms=1000.0*double(end.QuadPart-begin.QuadPart)/double(freq.QuadPart);
@@ -3909,6 +3973,8 @@ namespace
 			{
 				Log("PERF muscles : moyenne %.3f ms/image, pic %.3f ms, %u acteurs max, %u mises a jour, %u rayons",
 					g_perf.ms/g_perf.frames,g_perf.peak,g_perf.maxActors,g_perf.updates,g_perf.rays);
+				Log("PERF horloge : PSI avance %u, attente %u, recalage %u, temps cumule acteurs %.3f s, delta max %.4f s, images longues ignorees %u, predictions differees %u",
+					g_perf.psiAdvance,g_perf.psiWait,g_perf.psiReset,g_perf.psiSeconds,g_perf.psiMax,g_perf.gapSkips,g_perf.predictionSkipped);
 				g_perf=PerfCounters{};
 			}
 		}
@@ -4547,7 +4613,8 @@ namespace
 	// battent (feu) ou le haut du corps tremble (courant). Sinon il ne reste que le titubement du premier coup.
 	void UpdateLiving()
 	{
-		DWORD now = ReactionNow();
+		if(g_clock.discontinuity) return;
+		DWORD now=ReactionNow();
 		for (ActorState& s : g_states)
 		{
 			bool burning = s.burnUntil > now, shocked = s.shockUntil > now;
