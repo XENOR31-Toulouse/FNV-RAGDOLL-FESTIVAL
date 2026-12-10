@@ -861,6 +861,31 @@ int main()
 		g_mockRay=nullptr;
 	}
 
+	// 60. PD implicite : gain eleve, framerate et amortissement pur.
+	{
+		float worst=0.f;
+		for(float step:{1.f/30.f,1.f/60.f,1.f/120.f,0.05f})
+		{
+			float x=0.f,v=0.f;
+			bool finite=true;
+			int count=int(2.f/step);
+			for(int k=0;k<count;++k)
+			{
+				v+=ImplicitPD({1.f-x,0,0},{v,0,0},4000.f,120.f,1.f,step).x;
+				x+=step*v;
+				finite&=std::isfinite(x)&&std::isfinite(v)&&fabsf(x)<1.2f;
+			}
+			worst=fmaxf(worst,fabsf(1.f-x));
+			Check(finite&&fabsf(1.f-x)<0.02f,"PD implicite : ressort raide stable",fabsf(1.f-x));
+		}
+		V3 damp=ImplicitPD({0,0,0},{5,0,0},0.f,300.f,1.f,0.05f);
+		Check(damp.x<0.f&&damp.x> -5.f,"PD implicite : amortissement sans inversion",damp.x);
+		Check(Len(ImplicitPD({1,0,0},{1,0,0},30.f,6.f,0.f,dt))==0.f,"PD implicite : force nulle",0.f);
+		Check(Len(ImplicitPD({1,0,0},{1,0,0},-1.f,6.f,1.f,dt))==0.f,"PD implicite : gain invalide",0.f);
+		V3 tiny=RotVec(AxisAngle({1,0,0},0.00001f));
+		Check(fabsf(tiny.x-0.00001f)<1e-7f,"rotation : precision des petits angles",tiny.x);
+	}
+
 	// Pour information (pas un test) : ce qu'il fait selon la force de la poussee, sur 5 secondes
 	printf("\nPoussee (x h0/T0)  ->  resultat sur 5 s\n");
 	for (float push : {0.1f, 0.2f, 0.4f, 0.6f, 0.9f, 1.3f, 1.8f})

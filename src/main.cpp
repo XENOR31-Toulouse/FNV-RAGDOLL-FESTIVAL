@@ -19,8 +19,8 @@
 
 namespace
 {
-	constexpr UInt32 kPluginVersion = 26;            // pour xNVSE : entier qui augmente a chaque version publiee
-	constexpr const char* kVersionName = "0.26.0-alpha"; // pour les joueurs : version du paquet
+	constexpr UInt32 kPluginVersion = 27;            // pour xNVSE : entier qui augmente a chaque version publiee
+	constexpr const char* kVersionName = "0.27.0-alpha"; // pour les joueurs : version du paquet
 	constexpr const char* kPluginName = "NVReactiveRagdoll";
 
 	PluginHandle g_handle = 0xFFFFFFFF;
@@ -872,8 +872,8 @@ namespace
 		if (cosA < -1.f) cosA = -1.f;
 		V3 v = {El(r, 2, 1) - El(r, 1, 2), El(r, 0, 2) - El(r, 2, 0), El(r, 1, 0) - El(r, 0, 1)}; // 2 sin(a) x axe
 		float s = Len(v);
-		if (s >= 1e-5f) return v * (acosf(cosA) / s);
-		if (cosA >= 0.f) return {0,0,0};
+		if (s >= 1e-5f) return v * (atan2f(0.5f*s,cosA) / s);
+		if (cosA >= 0.f) return v*0.5f; // evite la perte de precision d'acos pres de zero
 		// Demi-tour : le vecteur antisymetrique s'annule, retrouver l'axe depuis la diagonale.
 		V3 axis = {sqrtf(fmaxf(0.f, (El(r,0,0)+1.f)*0.5f)),
 			sqrtf(fmaxf(0.f, (El(r,1,1)+1.f)*0.5f)), sqrtf(fmaxf(0.f, (El(r,2,2)+1.f)*0.5f))};
@@ -1584,6 +1584,19 @@ namespace
 		return true;
 	}
 
+	// PD implicite : e' = e - dt*(v+dv), dv = dt*(kp*e' - kd*(v+dv)).
+	// Le terme d'amortissement ne peut plus inverser la vitesse a lui seul,
+	// meme lorsque plusieurs images sont longues. Les forces restent bornees par le MCM.
+	V3 ImplicitPD(V3 error,V3 velocity,float kp,float kd,float strength,float dt)
+	{
+		if(!Finite(error)||!Finite(velocity)||!std::isfinite(kp)||!std::isfinite(kd)||
+			!std::isfinite(strength)||!(dt>0.f&&dt<=0.08f)||kp<0.f||kd<0.f||strength<=0.f) return {};
+		float a=kp*dt*strength,b=kd*dt*strength+a*dt;
+		if(!std::isfinite(a)||!std::isfinite(b)) return {};
+		float inv=1.f/(1.f+b);
+		V3 result=error*(a*inv)-velocity*(b*inv);
+		return Finite(result)?result:V3{0,0,0};
+	}
 	// Tire l'os `hand` vers target, l'os d'appui `chest` en sens inverse (ressort amorti, PD) : un muscle tire entre
 	// deux os, le corps entier n'est pas propulse.
 	void PullBody(const Body* b, int hand, int chest, V3 target, float kp, float kd, float maxDv, float strength, float dt)
@@ -1599,7 +1612,7 @@ namespace
 		// pas de calcul trop long (jeu qui rame) : le ressort ne doit pas depasser sa cible ni inverser la vitesse
 		float kpdt = kp * dt * dt > 1.f ? 1.f / dt : kp * dt;
 		float kddt = kd * dt > 1.f ? 1.f : kd * dt;
-		V3 dv = (e * kpdt - vrel * kddt) * strength;
+		V3 dv=g_cfg.adaptiveDeaths?ImplicitPD(e,vrel,kp,kd,strength,dt):(e*kpdt-vrel*kddt)*strength;
 		float l = Len(dv);
 		maxDv *= dt * 60.f;
 		if (l > maxDv) dv = dv * (maxDv / l);
@@ -1639,6 +1652,7 @@ namespace
 	{
 		if(!child||!parent||child==parent||!Finite(dw)||
 			!hk::IsDynamic(At<UInt8>(child,hk::kMotionType))||!hk::IsDynamic(At<UInt8>(parent,hk::kMotionType))) return false;
+		if(Dot(dw,dw)<1e-12f) return true; // effort negligeable, inutile de resoudre le tenseur
 		V3 ic=Load3(child,hk::kInvInertia),ip=Load3(parent,hk::kInvInertia);
 		if(!Finite(ic)||!Finite(ip)||ic.x<0.f||ic.y<0.f||ic.z<0.f||ip.x<0.f||ip.y<0.f||ip.z<0.f) return false;
 		const V3 axes[3] = {{1,0,0}, {0,1,0}, {0,0,1}};
@@ -1674,8 +1688,8 @@ namespace
 		V3 wrel = Load3(ck, hk::kAngVelocity) - Load3(cp, hk::kAngVelocity);
 		float kpdt = kp * dt * dt > 1.f ? 1.f / dt : kp * dt;
 		float kddt = kd * dt > 1.f ? 1.f : kd * dt;
-		V3 dw = e * kpdt - wrel * kddt;
-		float l = Len(dw);
+		V3 dw=g_cfg.adaptiveDeaths?ImplicitPD(e,wrel,kp,kd,1.f,dt):e*kpdt-wrel*kddt;
+		float l=Len(dw);
 		// Les limites sont historiques a 60 FPS : appliquer la meme limite par seconde.
 		maxDw *= dt * 60.f;
 		if (l > maxDw) dw = dw * (maxDw / l);
@@ -2643,7 +2657,7 @@ namespace
 			{
 				V3 e=RotVec(Mul(Mul(RotOf(parent),m.pose[k]),Tr(RotOf(child))));
 				V3 rel=Load3(child,hk::kAngVelocity)-Load3(parent,hk::kAngVelocity);
-				V3 dw=(e*gain-rel*g_cfg.poseDamping)*dt;
+				V3 dw=g_cfg.adaptiveDeaths?ImplicitPD(e,rel,gain,g_cfg.poseDamping,1.f,dt):(e*gain-rel*g_cfg.poseDamping)*dt;
 				float mag=Len(dw),cap=2.f*dt*60.f;
 				if(!std::isfinite(mag)) continue;
 				if(mag>cap) dw=dw*(cap/mag);
