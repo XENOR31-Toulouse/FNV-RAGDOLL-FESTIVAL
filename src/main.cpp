@@ -1098,6 +1098,7 @@ namespace
 		V3 predictedImpact;
 		DWORD nextImpactProbe;
 		bool predictedImpactValid;
+		V3 headDriveLocal;
 	};
 	constexpr int kMaxMuscles = 24;
 	SInt32 KnockedState(void* actorRef); // plus bas
@@ -2112,9 +2113,9 @@ namespace
 	}
 	// Mise a jour une fois par image AVANT les efforts. Les articulations les plus
 	// sollicitees perdent de l'autorite plus vite ; ce n'est pas une simulation metabolique.
-	void UpdateFatigue(MuscleTask& m,const Body* b,int n,float dt,float t0)
+	void UpdateFatigue(MuscleTask& m,const Body* b,int n,float dt,float t0,UInt32 signature=0)
 	{
-		UInt32 signature=BodySignature(b,n);
+		if(!signature) signature=BodySignature(b,n);
 		if(signature!=m.fatigueSignature)
 		{
 			memset(m.jointFatigue,0,sizeof(m.jointFatigue));
@@ -2557,9 +2558,10 @@ namespace
 		if(inside) { nearest=p; return 0.f; }
 		return best;
 	}
-	bool CreatureContactSupport(MuscleTask& m,const Body* b,int n,int chest,float vital,float dt,bool* touched,bool requireNative=true,bool* selected=nullptr)
+	bool CreatureContactSupport(MuscleTask& m,const Body* b,int n,int chest,float vital,float dt,bool* touched,bool requireNative=true,bool* selected=nullptr,UInt32 signature=0)
 	{
-		if(m.creatureFeetCount<2||m.creatureHeight<=0.f||!m.hasPose||m.poseCount!=n||m.poseSignature!=BodySignature(b,n)) return false;
+		if(!signature) signature=BodySignature(b,n);
+		if(m.creatureFeetCount<2||m.creatureHeight<=0.f||!m.hasPose||m.poseCount!=n||m.poseSignature!=signature) return false;
 		if(m.creatureFeetCount>16||!Dyn(b,chest)||!(dt>0.f)) return false;
 		bool supports[kMaxBodies]={};
 		float lowerMass=0.f,upperMass=0.f,total=0.f; V3 com={},vel={},points[16],supportV={};
@@ -2837,7 +2839,13 @@ namespace
 				e.v=Load3(rb,hk::kLinVelocity);e.w=Load3(rb,hk::kAngVelocity);
 				if(!(e.mass>0.f&&inv.x>0.f&&inv.y>0.f&&inv.z>0.f)||!Finite(inv)||
 					!Finite(e.pos)||!Finite(e.v)||!Finite(e.w)) return false;
-				for(int j=0;j<3;++j) {e.inertia[j]=WorldInertia(rb,axes[j]);if(!Finite(e.inertia[j])) return false;}
+				M3 basis=RotOf(rb),localBasis=Tr(basis);
+				for(int j=0;j<3;++j)
+				{
+					V3 local=MulV(localBasis,axes[j]);
+					e.inertia[j]=MulV(basis,{local.x/inv.x,local.y/inv.y,local.z/inv.z});
+					if(!Finite(e.inertia[j])) return false;
+				}
 				total+=e.mass;origin=origin+e.pos*e.mass;
 			}
 			if(!(total>0.f)||!std::isfinite(total)||!Finite(origin)) return false;
@@ -2961,6 +2969,41 @@ namespace
 		return shoulder+LimitOffset(goal-shoulder,0.95f*reach);
 	}
 
+	// Rotation supplementaire bornee par rapport au tronc, et non au seul os
+	// parent de la tete. Renoncer au regard derriere le dos plutot que tordre le cou.
+	V3 HeadAim(V3 reference,V3 spine,V3 desired,float authority)
+	{
+		if(!Finite(reference)||!Finite(spine)||!Finite(desired)||!std::isfinite(authority)||authority<=0.f) return {};
+		V3 up=Norm(spine),forward=Norm(reference-up*Dot(reference,up)),dir=Norm(desired);
+		if(Len(up)<0.5f||Len(forward)<0.5f||Len(dir)<0.5f) return {};
+		V3 right=Norm(Cross(forward,up)),horizontal=dir-up*Dot(dir,up);
+		float len=Len(horizontal),yaw=0.f;
+		if(len>1e-4f)
+		{
+			horizontal=horizontal*(1.f/len);
+			float front=Dot(horizontal,forward);
+			yaw=Clamp(atan2f(Dot(horizontal,right),front),-0.70f,0.70f)*Unit(1.f+front);
+		}
+		float pitch=Clamp(atan2f(Dot(dir,up),len),-0.38f,0.32f);
+		V3 goal=(forward*cosf(yaw)+right*sinf(yaw))*cosf(pitch)+up*sinf(pitch);
+		return TurnTo(forward,goal,0.85f)*Unit(authority);
+	}
+	int NeckForHead(const Body* b,int n,int head,int chest)
+	{
+		if(head<0||head>=n||!Dyn(b,head)) return -1;
+		for(int p=b[head].parent,guard=0;p>=0&&p<n&&p!=chest&&guard<n;p=b[p].parent,++guard)
+		{
+			int parent=b[p].parent;
+			if(parent>=0&&parent<n&&Dyn(b,p)&&Dyn(b,parent)&&b[p].name&&strstr(b[p].name,"Neck")) return p;
+		}
+		return -1;
+	}
+	float HeadShare(int k,int head,int neck)
+	{
+		if(head<0) return 0.f;
+		if(k==head) return neck>=0?0.65f:1.f;
+		return k==neck?0.35f:0.f;
+	}
 	bool UpdateMuscle(MuscleTask& m, DWORD now)
 	{
 		if (!g_cfg.muscles || forms::LookupByID(m.refID) != m.ref) return false;
@@ -3000,14 +3043,15 @@ namespace
 			return m.awaitDynamic && now-m.start<=250;
 		}
 		if (m.nativeTask && !NativeFeedbackAvailable(m.ref,true)) return false;
-		if(m.hasPose&&(m.poseCount!=n||m.poseSignature!=BodySignature(b,n)))
+		UInt32 skeletonSignature=BodySignature(b,n);
+		if(m.hasPose&&(m.poseCount!=n||m.poseSignature!=skeletonSignature))
 		{
 			m.hasPose=false; m.h0=0.f; m.liveBalance=false; m.recovery=false;
 			m.bodyScale=m.reach=0.f; m.armReach[0]=m.armReach[1]=m.legRest[0]=m.legRest[1]=0.f;
 			memset(m.armSegments,0,sizeof(m.armSegments)); memset(m.legSegments,0,sizeof(m.legSegments));
 			m.reflex=FallReflex{}; m.guardInitialized[0]=m.guardInitialized[1]=false;
 			m.floorTargetInitialized[0]=m.floorTargetInitialized[1]=false;
-			m.predictedImpactValid=false;m.nextImpactProbe=0;
+			m.predictedImpactValid=false;m.nextImpactProbe=0;m.headDriveLocal={};
 			m.creatureFeetCount=0;m.creatureHeight=0.f;m.creatureProbeTime=0.f;
 			memset(m.creatureObservation,0,sizeof(m.creatureObservation));
 			CaptureLimbLengths(m,b,n);
@@ -3125,7 +3169,7 @@ namespace
 		{
 			float size=m.h0>0.f?m.h0:m.bodyScale;
 			float t0=sqrtf(fmaxf(0.01f,size)/Len(GravityOf(b[chest].rb)));
-			UpdateFatigue(m,b,n,dt,t0);
+			UpdateFatigue(m,b,n,dt,t0,skeletonSignature);
 		}
 		bool touched[kMaxBodies] = {};
 		InternalMotion internal={};
@@ -3234,7 +3278,7 @@ namespace
 		}
 		else if(upright&&!humanoid&&((m.dying&&g_cfg.adaptiveDeaths)||(g_cfg.creatureSupport&&g_cfg.terrainAware)))
 		{
-			if(!CreatureContactSupport(m,b,n,chest,vital,dt,touched,g_cfg.creatureSupport&&g_cfg.terrainAware,creatureSupports))
+			if(!CreatureContactSupport(m,b,n,chest,vital,dt,touched,g_cfg.creatureSupport&&g_cfg.terrainAware,creatureSupports,skeletonSignature))
 			{
 				if(m.dying) m.duration-=m.death.upTime-age;
 				m.death.upTime=age;upright=false;
@@ -3344,7 +3388,7 @@ namespace
 		//    de l'agonie les genoux plient et il s'affaisse. La jambe qui fait un pas est relachee. Pendant la chute,
 		//    une petite part de la pose reste (fFallPose). Sinon : simple raideur (la rotation relative est freinee).
 		//    L'effort est partage entre les deux os selon leur inertie : rien ne tourne « tout seul ».
-		bool posing = m.hasPose && m.poseCount == n && m.poseSignature == BodySignature(b,n) && !writhing && !flying && elem == kElem_None && g_cfg.pose;
+		bool posing = m.hasPose && m.poseCount == n && m.poseSignature == skeletonSignature && !writhing && !flying && elem == kElem_None && g_cfg.pose;
 		float poseScale = upright ? 0.25f + 0.75f * vital : (m.dying ? g_cfg.fallPose * strength : m.livePose ? 0.35f*strength : 0.f);
 		// il regarde celui qui lui tire dessus (pas apres une balle dans la tete)
 		int headIdx = -1;
@@ -3360,11 +3404,31 @@ namespace
 				if (Len(lookDir) > 0.5f) headIdx = h;
 			}
 		}
+		int neckIdx=-1;
+		V3 headDrive={};
+		if(adaptiveCoordination&&posing&&!m.death.headWound&&Dyn(b,pelvis))
+		{
+			int h=FindBody(b,n,"Bip01 Head");
+			if(h>=0&&Dyn(b,h)&&b[h].parent>=0&&b[h].parent<n&&Dyn(b,b[h].parent))
+			{
+				V3 forward=ToWorld(b[chest].rb,m.chestForwardLocal);
+				V3 spine=Norm(BodyCenter(b[chest].rb)-BodyCenter(b[pelvis].rb)),goal={};
+				if(headIdx==h&&upright) goal=HeadAim(forward,spine,lookDir,g_cfg.headLook*vital);
+				else if(!upright)
+					goal=HeadAim(forward,spine,forward-spine*0.28f,0.65f*m.protectionBlend);
+				V3 local=ToLocal(b[chest].rb,goal);
+				m.headDriveLocal=SmoothGuard(m.headDriveLocal,local,dt,0.f);
+				headDrive=LimitOffset(ToWorld(b[chest].rb,m.headDriveLocal),0.85f);
+				headIdx=h;neckIdx=NeckForHead(b,n,h,chest);
+			}
+			else {m.headDriveLocal={};headIdx=-1;}
+		}
+		else m.headDriveLocal={};
 		bool flinch = now < m.flinchUntil;
 		for (int k = 0; k < n; ++k)
 		{
 			int p = b[k].parent;
-			if (p < 0) continue;
+			if (p < 0 || p>=n) continue;
 			UInt8* ck = b[k].rb;
 			UInt8* cp = b[p].rb;
 			if (!Dyn(b, k) || !Dyn(b, p)) continue;
@@ -3375,7 +3439,7 @@ namespace
 				bool leg = IsLegBone(nm), arm = IsArmBone(nm);
 				int side = SideOf(nm);
 				float mul = leg ? g_cfg.legStrength : arm ? g_cfg.armStrength : headPart ? g_cfg.neckStrength : g_cfg.spineStrength;
-				if (headPart && m.death.headWound && upright) mul *= 0.1f;     // touche a la tete : elle ballotte
+				if (headPart && m.death.headWound && (upright||adaptiveCoordination)) mul *= 0.1f;     // touche a la tete : elle ballotte
 				if (leg && upright) mul *= vital;                              // les jambes lachent en premier
 				if (leg && side >= 0) mul *= m.legPower[side];                 // jambe touchee
 				if (arm && side >= 0) mul *= m.armPower[side];                 // bras touche : il pend
@@ -3385,19 +3449,21 @@ namespace
 					mul *= g_cfg.stepLegRelax;                                 // la jambe qui fait le pas se laisse porter
 				if (flinch && !leg && !arm && !headPart) mul *= 0.15f;         // une balle dans le tronc : le dos se plie
 				V3 extra = {0, 0, 0};
-				if (k == headIdx)
+				if(adaptiveCoordination) extra=headDrive*HeadShare(k,headIdx,neckIdx);
+				else if (k == headIdx)
 				{
 					V3 fwd = MulV(Mul(RotOf(cp), m.pose[k]), m.headFwd);        // ou la tete regarde dans la pose
 					extra = TurnTo(fwd, lookDir, 1.0f) * g_cfg.headLook;        // au plus ~60 degres vers le tireur
 				}
-				JointMuscle(ck, cp, m.pose[k], extra, g_cfg.poseStrength * mul * poseScale, g_cfg.poseDamping*poseScale*(fatigueActive?FatigueAvailability(m.jointFatigue[k]):1.f),
-					g_cfg.poseMaxDv,dt);
+				float damping=g_cfg.poseDamping*poseScale*(fatigueActive?FatigueAvailability(m.jointFatigue[k]):1.f);
+				if(adaptiveCoordination&&headPart&&m.death.headWound) damping*=0.12f;
+				JointMuscle(ck,cp,m.pose[k],extra,g_cfg.poseStrength*mul*poseScale,damping,g_cfg.poseMaxDv,dt);
 			}
 			else
 			{
 				float ik = InvInertia(ck), ip = InvInertia(cp);
 				if (ik + ip <= 0.f) continue;
-				float damp = headPart ? ((m.death.headWound && upright) ? 0.03f : g_cfg.neckDamping) : g_cfg.jointDamping;
+				float damp = headPart ? ((m.death.headWound && (upright||adaptiveCoordination)) ? 0.03f : g_cfg.neckDamping) : g_cfg.jointDamping;
 				if (elem == kElem_Shock) damp *= 2.f; // muscles contractes par le courant
 				damp *= strength;
 				if(fatigueActive) damp*=FatigueAvailability(m.jointFatigue[k]);

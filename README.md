@@ -7,7 +7,8 @@ Plugin xNVSE pour Fallout New Vegas : les PNJ **vivants** réagissent physiqueme
 ## Nouveautés 0.27.0-alpha
 
 - Intégration PD implicite pour les tractions et les couples articulaires en mode adaptatif. L'amortissement seul ne peut plus inverser la vitesse relative ; les gains élevés et les pas de temps longs sont mieux tolérés dans le modèle numérique. Les plafonds du MCM et l'action/réaction restent en place.
-- Calcul des petits angles plus précis et évitement des résolutions de tenseur pour les couples négligeables.
+- Calcul des petits angles plus précis et évitement des résolutions de tenseur pour les couples négligeables. Réutilisation de la signature du squelette et de la matrice de rotation dans une même mise à jour, sans cache de pointeurs d'os entre les images.
+- Tête/cou : regard limité dans le repère du tronc, partage du geste entre le cou et la tête lorsqu'ils sont dynamiques, lissage et légère flexion protectrice pendant la chute. Une blessure de la tête réduit aussi l'amortissement du cou. Les nouvelles réactions de la tête concernent le mode adaptatif des humanoïdes.
 
 Les tests isolés ne représentent pas le solveur Havok : vérifier la raideur, les mouvements des bras/jambes et les effets aux différents framerates dans le jeu. Aucun nouveau hook ni offset mémoire.
 
