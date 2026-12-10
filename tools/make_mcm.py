@@ -24,6 +24,7 @@ SECONDS = ("float", 0, 10, 0.1)
 PAGES = [
     ("General", [
         ("General", "bEnabled", "Mod actif", "Active ou coupe tout le mod.", B),
+        ("General", "bLivingBalance", "Equilibre des vivants (experimental)", "Exige Reactions des vivants. Agit seulement sur les corps deja dynamiques, sans forcer le ragdoll.", B),
         ("General", "bLivingReactions", "Reactions des vivants",
          "Desactive : les PNJ vivants restent ceux du jeu de base, tout se joue a la mort. Active : ils tressaillent, titubent, tombent.", B),
         ("General", "bElements", "Feu, electricite, explosions", "Morts propres au feu, au courant et aux explosions.", B),
@@ -59,6 +60,7 @@ PAGES = [
         ("Balance", "fFallPose", "Pose gardee en tombant", "0 = tombe comme un sac.", "float", 0, 1, 0.05),
     ]),
     ("Agonie : equilibre et pas", [
+        ("Stand", "bBraceEnvironment", "Appui des mains (experimental)", "Exige Contacts et terrain. Oriente la main vers une surface accessible pendant une chute, sans contrainte de saisie.", B),
         ("Stand", "bTerrainAware", "Contacts et terrain (experimental)", "Exige un contact physique du pied et cherche le sol avant chaque pas. A tester en jeu ; desactiver en cas de probleme.", B),
         ("Stand", "fGrip", "Adherence des pieds", "Plus bas = il fait des pas plus vite ; plus haut = il encaisse sur place.", "float", 0, 1.5, 0.05),
         ("Stand", "fHoldGain", "Retenue", "Force qui le ramene au-dessus de ses pieds.", "float", 0, 10, 0.1),

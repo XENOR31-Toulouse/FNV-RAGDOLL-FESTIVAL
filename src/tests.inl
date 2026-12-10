@@ -270,6 +270,45 @@ int main()
 		Check(!LandingHeight(1.f, 0.f, -5.f, 10.f, z), "pas : vide trop profond refuse", z);
 	}
 
+	// 13. l'horloge ne consomme pas la reaction pendant une pause, borne les blocages.
+	{
+		ReactionClock clock;
+		DWORD start = clock.Now();
+		for (int i=0; i<60; ++i) clock.Advance(1.f/60.f,false);
+		Check(clock.Now()-start >= 999 && clock.Now()-start <= 1001, "horloge : 60 images = une seconde", float(clock.Now()-start));
+		DWORD before = clock.Now();
+		clock.Advance(10.f,true);
+		Check(clock.Now()==before && clock.dt==0.f, "horloge : pause", float(clock.Now()-before));
+		clock.Advance(10.f,false);
+		Check(clock.Now()-before<=51 && clock.dt<=0.05f, "horloge : blocage borne", float(clock.Now()-before));
+	}
+
+	// 14. demi-tour et changement de vitesse angulaire avec inerties anisotropes.
+	{
+		V3 v=RotVec(AxisAngle({1,2,3},3.14159265f));
+		Check(fabsf(Len(v)-3.14159265f)<0.002f,"RotVec : demi-tour",Len(v));
+		Check(fabsf(Len(TurnTo({1,0,0},{-1,0,0},1.f))-1.f)<1e-4f,"TurnTo : antiparallele",Len(TurnTo({1,0,0},{-1,0,0},1.f)));
+		FakeBody child,parent;
+		InitBody(child,{0,0,1},2.f,2.f); InitBody(parent,{0,0,0},5.f,5.f);
+		At<float>(child.mem,hk::kInvInertia+4)=0.2f; At<float>(child.mem,hk::kInvInertia+8)=0.1f;
+		SetRot(child,AxisAngle({1,2,3},0.7f));
+		V3 want={1.f,-0.5f,0.25f};
+		bool ok=ApplyRelativeAngularChange(child.mem,parent.mem,want);
+		V3 actual=Load3(child.mem,hk::kAngVelocity)-Load3(parent.mem,hk::kAngVelocity);
+		Check(ok && Len(actual-want)<1e-4f,"couple : variation relative demandee",Len(actual-want));
+		V3 wc=ToLocal(child.mem,Load3(child.mem,hk::kAngVelocity));
+		V3 pc=ToWorld(child.mem,{wc.x/0.5f,wc.y/0.2f,wc.z/0.1f});
+		V3 pp=Load3(parent.mem,hk::kAngVelocity)*5.f;
+		Check(Len(pc+pp)<1e-4f,"couple : moment angulaire conserve",Len(pc+pp));
+	}
+
+	// 15. la cible de la main est accessible et se trouve avant la surface.
+	{
+		V3 target={};
+		Check(BraceTarget({0,0,0},{0.8f,0,0},1.f,target) && fabsf(target.x-0.74f)<1e-4f,"appui : main avant surface",target.x);
+		Check(!BraceTarget({0,0,0},{1.2f,0,0},1.f,target),"appui : surface hors portee",0.f);
+	}
+
 	// Pour information (pas un test) : ce qu'il fait selon la force de la poussee, sur 5 secondes
 	printf("\nPoussee (x h0/T0)  ->  resultat sur 5 s\n");
 	for (float push : {0.1f, 0.2f, 0.4f, 0.6f, 0.9f, 1.3f, 1.8f})

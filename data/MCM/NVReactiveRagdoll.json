@@ -3,8 +3,8 @@
     "displayName": "NV Reactive Ragdoll",
     "description": "Morts facon Euphoria. Les changements s'appliquent a la fermeture du menu pause.",
     "saveFile": "NVReactiveRagdoll.ini",
-    "minMCMVersion": 1.0,
-    "minModVersion": 1.0,
+    "minMCMVersion": 1,
+    "minModVersion": 1,
     "submenus": {
         "1": {
             "listTitle": "General",
@@ -25,6 +25,18 @@
                     "type": 5
                 },
                 "2": {
+                    "title": "Equilibre des vivants (experimental)",
+                    "enable": 1,
+                    "mouse": "Exige Reactions des vivants. Agit seulement sur les corps deja dynamiques, sans forcer le ragdoll.",
+                    "vars": [
+                        {
+                            "configINI": "General:bLivingBalance",
+                            "default": 0
+                        }
+                    ],
+                    "type": 5
+                },
+                "3": {
                     "title": "Reactions des vivants",
                     "enable": 1,
                     "mouse": "Desactive : les PNJ vivants restent ceux du jeu de base, tout se joue a la mort. Active : ils tressaillent, titubent, tombent.",
@@ -36,7 +48,7 @@
                     ],
                     "type": 5
                 },
-                "3": {
+                "4": {
                     "title": "Feu, electricite, explosions",
                     "enable": 1,
                     "mouse": "Morts propres au feu, au courant et aux explosions.",
@@ -48,7 +60,7 @@
                     ],
                     "type": 5
                 },
-                "4": {
+                "5": {
                     "title": "Le joueur reagit aussi",
                     "enable": 1,
                     "mouse": "Seulement avec les reactions des vivants.",
@@ -60,7 +72,7 @@
                     ],
                     "type": 5
                 },
-                "5": {
+                "6": {
                     "title": "Journal detaille",
                     "enable": 1,
                     "mouse": "Une ligne par coup dans NVReactiveRagdoll.log (utile pour regler).",
@@ -72,7 +84,7 @@
                     ],
                     "type": 5
                 },
-                "6": {
+                "7": {
                     "title": "Laisser la place a Explosion Reactions",
                     "enable": 1,
                     "mouse": "Si Explosion Reactions est installe, il gere les vivants touches par une explosion.",
@@ -238,7 +250,7 @@
                     "vars": [
                         {
                             "configINI": "Balance:fHeadLook",
-                            "default": 1.0
+                            "default": 1
                         }
                     ],
                     "type": 2.5,
@@ -366,7 +378,7 @@
                     "vars": [
                         {
                             "configINI": "Balance:fJointDamping",
-                            "default": 6.0
+                            "default": 6
                         }
                     ],
                     "type": 2.5,
@@ -384,7 +396,7 @@
                     "vars": [
                         {
                             "configINI": "Balance:fJointMaxSpeed",
-                            "default": 8.0
+                            "default": 8
                         }
                     ],
                     "type": 2.5,
@@ -402,7 +414,7 @@
                     "vars": [
                         {
                             "configINI": "Balance:fSpineStrength",
-                            "default": 1.0
+                            "default": 1
                         }
                     ],
                     "type": 2.5,
@@ -494,6 +506,18 @@
             "enable": 1,
             "options": {
                 "1": {
+                    "title": "Appui des mains (experimental)",
+                    "enable": 1,
+                    "mouse": "Exige Contacts et terrain. Oriente la main vers une surface accessible pendant une chute, sans contrainte de saisie.",
+                    "vars": [
+                        {
+                            "configINI": "Stand:bBraceEnvironment",
+                            "default": 0
+                        }
+                    ],
+                    "type": 5
+                },
+                "2": {
                     "title": "Contacts et terrain (experimental)",
                     "enable": 1,
                     "mouse": "Exige un contact physique du pied et cherche le sol avant chaque pas. A tester en jeu ; desactiver en cas de probleme.",
@@ -505,7 +529,7 @@
                     ],
                     "type": 5
                 },
-                "2": {
+                "3": {
                     "title": "Adherence des pieds",
                     "enable": 1,
                     "mouse": "Plus bas = il fait des pas plus vite ; plus haut = il encaisse sur place.",
@@ -523,14 +547,14 @@
                         "valueMax": 1.5
                     }
                 },
-                "3": {
+                "4": {
                     "title": "Retenue",
                     "enable": 1,
                     "mouse": "Force qui le ramene au-dessus de ses pieds.",
                     "vars": [
                         {
                             "configINI": "Stand:fHoldGain",
-                            "default": 2.0
+                            "default": 2
                         }
                     ],
                     "type": 2.5,
@@ -541,7 +565,7 @@
                         "valueMax": 10
                     }
                 },
-                "4": {
+                "5": {
                     "title": "Retenue : amortissement",
                     "enable": 1,
                     "mouse": "Plus haut = il s'arrete plus net.",
@@ -559,7 +583,7 @@
                         "valueMax": 10
                     }
                 },
-                "5": {
+                "6": {
                     "title": "Jambes : raideur",
                     "enable": 1,
                     "mouse": "Ressort des jambes qui portent le corps.",
@@ -577,14 +601,14 @@
                         "valueMax": 60
                     }
                 },
-                "6": {
+                "7": {
                     "title": "Jambes : amortissement",
                     "enable": 1,
                     "mouse": "8 = sans rebond pour une raideur de 16.",
                     "vars": [
                         {
                             "configINI": "Stand:fLegDamping",
-                            "default": 8.0
+                            "default": 8
                         }
                     ],
                     "type": 2.5,
@@ -595,7 +619,7 @@
                         "valueMax": 30
                     }
                 },
-                "7": {
+                "8": {
                     "title": "Jambes : force maximale",
                     "enable": 1,
                     "mouse": "En poids du corps. Sous 1, il ne tient pas debout.",
@@ -613,7 +637,7 @@
                         "valueMax": 6
                     }
                 },
-                "8": {
+                "9": {
                     "title": "Genoux qui plient",
                     "enable": 1,
                     "mouse": "Part de sa hauteur perdue quand ses forces s'en vont.",
@@ -631,14 +655,14 @@
                         "valueMax": 0.8
                     }
                 },
-                "9": {
+                "10": {
                     "title": "Tronc tenu droit",
                     "enable": 1,
                     "mouse": "Rappel du tronc vers la verticale.",
                     "vars": [
                         {
                             "configINI": "Stand:fUpright",
-                            "default": 2.0
+                            "default": 2
                         }
                     ],
                     "type": 2.5,
@@ -649,7 +673,7 @@
                         "valueMax": 10
                     }
                 },
-                "10": {
+                "11": {
                     "title": "Duree d'un pas",
                     "enable": 1,
                     "mouse": "1 = un temps de chute naturel du corps (~0,3 s).",
@@ -667,14 +691,14 @@
                         "valueMax": 3
                     }
                 },
-                "11": {
+                "12": {
                     "title": "Anticipation des pas",
                     "enable": 1,
                     "mouse": "1 = le pied va la ou il faut pour s'arreter.",
                     "vars": [
                         {
                             "configINI": "Stand:fStepLead",
-                            "default": 1.0
+                            "default": 1
                         }
                     ],
                     "type": 2.5,
@@ -685,7 +709,7 @@
                         "valueMax": 3
                     }
                 },
-                "12": {
+                "13": {
                     "title": "Hauteur du pas",
                     "enable": 1,
                     "mouse": "En hauteurs de bassin.",
@@ -703,7 +727,7 @@
                         "valueMax": 0.5
                     }
                 },
-                "13": {
+                "14": {
                     "title": "Zone sans pas",
                     "enable": 1,
                     "mouse": "Rayon autour de ses pieds ou il n'a pas besoin de faire un pas.",
@@ -721,7 +745,7 @@
                         "valueMax": 0.5
                     }
                 },
-                "14": {
+                "15": {
                     "title": "Inclinaison maximale",
                     "enable": 1,
                     "mouse": "Degres : au-dela, il a perdu l'equilibre et tombe.",
@@ -739,7 +763,7 @@
                         "valueMax": 90
                     }
                 },
-                "15": {
+                "16": {
                     "title": "Hauteur minimale",
                     "enable": 1,
                     "mouse": "Bassin plus bas que cette part de sa hauteur : ses jambes ont lache.",
@@ -784,7 +808,7 @@
                     "vars": [
                         {
                             "configINI": "Death:fWaitTime",
-                            "default": 1.0
+                            "default": 1
                         }
                     ],
                     "type": 2.5,
@@ -820,7 +844,7 @@
                     "vars": [
                         {
                             "configINI": "Death:fCarryVelocity",
-                            "default": 1.0
+                            "default": 1
                         }
                     ],
                     "type": 2.5,
@@ -946,7 +970,7 @@
                     "vars": [
                         {
                             "configINI": "Death:fWritheTime",
-                            "default": 3.0
+                            "default": 3
                         }
                     ],
                     "type": 2.5,
@@ -1170,7 +1194,7 @@
                     "vars": [
                         {
                             "configINI": "Muscles:fArmDamping",
-                            "default": 8.0
+                            "default": 8
                         }
                     ],
                     "type": 2.5,
@@ -1188,7 +1212,7 @@
                     "vars": [
                         {
                             "configINI": "Muscles:fArmMaxSpeed",
-                            "default": 4.0
+                            "default": 4
                         }
                     ],
                     "type": 2.5,
@@ -1268,7 +1292,7 @@
                     "vars": [
                         {
                             "configINI": "Fire:fLegKick",
-                            "default": 6.0
+                            "default": 6
                         }
                     ],
                     "type": 2.5,
@@ -1412,7 +1436,7 @@
                     "vars": [
                         {
                             "configINI": "Explosions:fFlyMinSpeed",
-                            "default": 3.0
+                            "default": 3
                         }
                     ],
                     "type": 2.5,
@@ -1430,7 +1454,7 @@
                     "vars": [
                         {
                             "configINI": "Explosions:fWindmillSpeed",
-                            "default": 8.0
+                            "default": 8
                         }
                     ],
                     "type": 2.5,
@@ -1534,7 +1558,7 @@
                     "vars": [
                         {
                             "configINI": "Creatures:fThresholdMult",
-                            "default": 1.0
+                            "default": 1
                         }
                     ],
                     "type": 2.5,
@@ -1632,7 +1656,7 @@
                     "vars": [
                         {
                             "configINI": "Hits:fExplosionMult",
-                            "default": 2.0
+                            "default": 2
                         }
                     ],
                     "type": 2.5,
@@ -1826,7 +1850,7 @@
                     "vars": [
                         {
                             "configINI": "Reactions:fKnockdownForceMaxMult",
-                            "default": 2.0
+                            "default": 2
                         }
                     ],
                     "type": 2.5,

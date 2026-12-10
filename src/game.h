@@ -44,7 +44,7 @@ struct NVSEMessagingInterface
 {
 	struct Message { const char* sender; UInt32 type; UInt32 dataLen; void* data; };
 	using EventCallback = void (*)(Message* msg);
-	enum { kMessage_PostLoad = 0, kMessage_PostLoadGame = 8, kMessage_DeferredInit = 18, kMessage_MainGameLoop = 20 };
+	enum { kMessage_PostLoad = 0, kMessage_ExitToMainMenu = 2, kMessage_PreLoadGame = 6, kMessage_PostLoadGame = 8, kMessage_NewGame = 14, kMessage_DeferredInit = 18, kMessage_MainGameLoop = 20 };
 	UInt32 version;
 	bool (*RegisterListener)(PluginHandle listener, const char* sender, EventCallback handler);
 	void* Dispatch;
@@ -202,6 +202,17 @@ namespace hk
 
 	// Echelle Havok de Fallout 3 / New Vegas : 1 unite Havok = 7 unites du jeu.
 	constexpr float kGameToHavok = 1.0f / 7.0f;
+}
+
+// ---- Horloge moteur (xNVSE GameAPI.h/.cpp, Hooks_Gameplay.cpp) ----
+namespace gameclock
+{
+	constexpr UInt32 kSecondsPassed = 0x11F6394 + 0x0C;
+	constexpr UInt32 kVatsObject = 0x11F2250;
+	constexpr UInt32 kVatsMultiplier = 0x9C8CC0;
+	constexpr UInt32 kPauseMenu = 0x11DAAC0;
+	constexpr UInt32 kConsoleSingleton = 0x71B160;
+	constexpr UInt32 kConsoleIsOpen = 0x4A4020;
 }
 
 // ---- Raycast monde (JIP LN NVSE internal/jip_core.cpp, RayCastData) ----
